@@ -1,4 +1,4 @@
-# Telegram Chat Summarizer Bot (v1.0)
+# Telegram Chat Summarizer Bot (v1.10.0)
 
 ![Python](https://img.shields.io/badge/Python-3.13-blue?logo=python&logoColor=white)  ![AWS](https://img.shields.io/badge/AWS-Lambda%20%7C%20DynamoDB-orange?logo=amazon-aws&logoColor=white)  ![Gemini](https://img.shields.io/badge/AI-Google%20Gemini-8E75B2?logo=googlegemini&logoColor=white)  ![License](https://img.shields.io/badge/License-MIT-green)
 
@@ -16,16 +16,18 @@ _[작동 영상 추가 예정]_
 
 ## ✨ 주요 기능 (Features)
 
-- 실시간 대화 저장: 텔레그램의 웹훅을 통해 대화내용이 안전하게 저장됩니다. 저장된 메시지는 7일뒤에 자동으로 삭제됩니다.(TTL)
+- 실시간 대화 저장: 텔레그램의 웹훅을 통해 대화내용이 안전하게 저장됩니다. 저장된 메시지는 7일뒤에 자동으로 삭제됩니다.(TTL) 텔레그램에서 지운 글도 봇은 알 수 없어 그때까지 남습니다.
 - AI 요약: `/sum`(기본 100개, `/sum 200`처럼 개수 지정, 최대 500)으로 최근 대화를 Gemini가 한 줄 + 접힌 상세로 요약합니다.
 - 답장으로 요약: 메시지에 답장으로 `/sum`을 치면 그 메시지부터 지금까지(최대 500개)를 요약합니다. 링크에 답장하면 그 링크만(유튜브는 영상, 그 밖은 페이지 본문), 사진·음성(5분 이하)에 답장하면 그것만 자세히 읽어 답장합니다.
 - 다시 요약 버튼: 요약 아래 [최근 200개로 다시] [최근 500개로 다시] 버튼으로 숫자를 치지 않고 범위를 넓힙니다.
-- 미디어 표식: 사진·동영상·음성·스티커·파일·투표는 `[사진] 캡션` 같은 표식으로 저장되어 요약 맥락에 들어갑니다.
+- 미디어 표식: 사진·동영상·음성·스티커·파일·투표·체크리스트는 `[사진] 캡션` 같은 표식으로 저장되어 요약 맥락에 들어갑니다.
+- 전달·답장 맥락: 전달한 글은 원래 쓴 사람을, 답장은 누구의 어떤 글에 한 답인지를 모델에 알려 주어 남의 일이 전달한 사람의 일로 요약되지 않게 합니다.
 - 링크 읽기: 요약할 때 최근 링크 10개의 페이지 제목·설명(유튜브는 제목·채널)을 가져와 맥락에 넣습니다. 공개 주소의 80·443 포트만 열고, 내부 주소는 막습니다.
 - 사진·음성 읽기: 사진과 1분 이하 음성이 올라오면 작업 함수가 설명·받아쓰기를 만들어 그 메시지에 저장하고, 요약은 이를 씁니다. 아직 처리 중인 최근 것(사진 5장·음성 3개)은 요약할 때 직접 첨부합니다.
 - 유튜브 미리 요약: 유튜브 링크가 올라오면 작업 함수(`MediaWorkerFunction`)가 비동기로 영상을 요약해 DynamoDB에 저장하고, `/sum`은 저장된 요약을 꺼내 씁니다(공개 영상, 앞 20분).
 - 방별 설정(`/settings`): 텔레그램 미니앱 설정 페이지에서 방 관리자가 말투(개조식·짧은 존댓말·반말), 어휘(원문·쉬운 말), 요약 초점(자동·수다·스터디·업무), 상세 분량(한 줄만·3·5·7줄, 펼친 채로), 기본 범위(50·100·200개·지난 요약 이후), 사진·음성·유튜브·링크 읽기를 고릅니다. 기본값은 지금 동작 그대로이고, 모델·온도·자유 지시문은 열지 않습니다.
-- 내 메시지 제외(`/optout`, `/optin`): 멤버 본인만 켤 수 있고, 켜면 그 방에서 내 메시지를 저장·요약하지 않으며 저장돼 있던 것도 지웁니다. 관리자에게는 인원만 보입니다.
+- 내 메시지 제외(`/optout`, `/optin`): 멤버 본인만 켤 수 있고, 켜면 그 방에서 내 메시지를 저장·요약하지 않으며 저장돼 있던 것도 지웁니다. 남이 내 글을 전달해도 저장하지 않고, 답장으로 불러도 내 사진·음성·링크는 읽지 않습니다. 명령으로 치면 답이 방에 보이므로, 조용히 켜려면 `/settings` 화면에서 켭니다. 그때는 다른 사람에게 인원만 보입니다. 다만 요약에 내 말이 빠지므로 짐작할 수는 있습니다.
+- 구글로 보내는 것: 사진·짧은 음성·유튜브 링크는 올라올 때, 글은 요약할 때 Gemini로 보냅니다. 구글은 악용을 살피려고 55일 동안 보관합니다.
 - UI/UX: 대기 메시지 및 에러 발생 시 사용자 알림 기능을 제공함.
 - AWS Lambda의 서버리스 프리티어와 gemini api를 통해서 유지비용 최소화
 
@@ -51,7 +53,7 @@ graph LR
 1.  **AWS API Gateway**: 텔레그램 웹훅 요청을 수신하는 단일 진입점.
 2.  **AWS Lambda(Python)**:
       * **`Router`**: '일반 대화'인지 '명령어'인지 판단.
-      * **`Recorder`**: 일반 대화는 DynamoDB에 비동기 저장.
+      * **`Recorder`**: 일반 대화는 DynamoDB에 저장.
       * **`Summarizer`**: 명령어 수신 시 DynamoDB 조회 후 Gemini API 호출.
 3.  **Amazon DynamoDB**: 대화 로그를 저장하는 NoSQL 데이터베이스 (Partition Key: `chat_id` / Sort Key: `timestamp`)
 4.  **Google Gemini API**: 대화 내용을 분석하고 요약문을 생성하는 LLM 엔진.
@@ -62,7 +64,7 @@ graph LR
 - **Language**: Python 3.13
 - **Framework**: AWS SAM (Serverless Application Model)
 - **Infrastructure**: AWS Lambda, API Gateway, DynamoDB
-- **AI Model**: Google Gemini 3.5 Flash-Lite (안정판, 빠르고 저렴)
+- **AI Model**: 요약은 Google Gemini 3.8 Flash, 사진·음성·영상·자세히 읽기는 Gemini 3.5 Flash-Lite (빠르고 저렴)
 - **Library**: `python-telegram-bot` (Async), `boto3`, `google-genai`, `httpx`
 
 
@@ -148,8 +150,17 @@ SECRET=$(python -c "import hmac,hashlib;print(hmac.new(b'[TOKEN]',b'telegram-web
 curl -X POST "https://api.telegram.org/bot[TOKEN]/setWebhook" -d "url=[API_GATEWAY_URL]" -d "secret_token=$SECRET" -d "drop_pending_updates=true"
 ```
 
+단톡방의 보통 글까지 받으려면 BotFather에서 `/setprivacy`를 Disable로 바꿉니다. 이미 들어가 있던 방에서는 봇을 뺐다가 다시 넣어야 적용됩니다.
+
 ### 5. 설정 페이지 연결 (Mini App)
 BotFather에서 `/newapp`으로 봇에 미니앱을 만들고, Web App URL은 API 주소의 `/bot`을 `/settings`로 바꾼 값, 짧은 이름은 `settings`(`ChatConfig.MINIAPP_SHORT_NAME`)로 정합니다. 단톡방에서 `/settings`를 치면 24시간 유효한 링크 버튼이 오고, 페이지는 텔레그램 서명(initData)과 방 토큰, 관리자 여부를 확인합니다.
+
+### 6. 실패 알림 받기 (선택)
+Gemini 크레딧이 떨어지거나 요약이 실패하면 봇 주인의 1:1 방으로 알립니다. 같은 문제는 1시간에 한 번만 알립니다. 아래 명령이 만든 링크를 열어 '시작'을 누르면 그 방이 등록됩니다. 링크의 암호는 봇 토큰에서 계산하므로 남에게 보내지 않습니다.
+
+```shell
+python -c "import hmac,hashlib;print('https://t.me/[BOT_NAME]?start='+hmac.new(b'[TOKEN]',b'owner-alert',hashlib.sha256).hexdigest()[:32])"
+```
 
 ***
 
@@ -168,3 +179,4 @@ BotFather에서 `/newapp`으로 봇에 미니앱을 만들고, Web App URL은 AP
 - [x] v1.7.0: 웹훅 비밀 토큰 검사(위조 업데이트 거절)
 - [x] v1.8.0: 답장 /sum(그 지점부터 요약 · 링크/사진/음성 상세), 보낸 사람 번호 저장
 - [x] v1.9.0: 방별 설정 페이지(텔레그램 미니앱, 관리자만), 내 메시지 제외(/optout·/optin)
+- [x] v1.10.0: 요약 모델을 Gemini 3.8 Flash로(사진·영상은 그대로), 말투 설정이 지켜지게 수정, 전달한 글의 원래 쓴 사람과 답장한 글을 모델에 알림, 제외한 사람의 글은 전달하거나 답장으로 불러도 읽지 않음, 실패를 우리말로 알리고 기록, 크레딧이 떨어지거나 요약이 실패하면 봇 주인의 1:1 방으로 알림, 설정 화면 안내 수정

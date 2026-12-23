@@ -6,17 +6,18 @@
 <title>요약 봇 설정</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--bg:var(--tg-theme-bg-color,#fff);--fg:var(--tg-theme-text-color,#1d1d1f);--hint:var(--tg-theme-hint-color,#8a8a8f);
+:root{color-scheme:var(--tg-color-scheme,light);--bg:var(--tg-theme-bg-color,#fff);--fg:var(--tg-theme-text-color,#1d1d1f);--hint:var(--tg-theme-hint-color,#8a8a8f);
 --accent:var(--tg-theme-button-color,#2f80ed);--accent-fg:var(--tg-theme-button-text-color,#fff);--card:var(--tg-theme-secondary-bg-color,#f2f2f5)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 -apple-system,"Malgun Gothic","Apple SD Gothic Neo",sans-serif;padding:16px 16px 96px;word-break:keep-all;overflow-wrap:anywhere}
 h1{font-size:20px;margin:4px 0 2px}
-.sub{color:var(--hint);font-size:14px;margin-bottom:12px}
-#msg{color:var(--hint);font-size:14px;min-height:20px;margin:0 0 10px}
+.sub{color:var(--hint);font-size:14px;margin-bottom:4px}
+#msg{position:sticky;top:0;z-index:2;min-height:37px;margin:0 0 2px;padding:8px 0;background:var(--bg);color:var(--fg);font-size:14px}
+#msg:empty{background:none;pointer-events:none}
 section{background:var(--card);border-radius:14px;padding:14px 14px 4px;margin-bottom:14px}
 h2{font-size:14px;margin:0 0 10px;color:var(--hint);font-weight:600}
 .row{margin-bottom:14px}
-.label{font-weight:600;margin-bottom:6px}
+.label{display:block;font-weight:600;margin-bottom:6px}
 .help{color:var(--hint);font-size:13px;line-height:1.5}
 .seg{display:flex;flex-wrap:wrap;gap:6px}
 .seg button{border:1.5px solid var(--hint);background:transparent;color:var(--fg);border-radius:10px;padding:7px 12px;font-size:15px}
@@ -25,42 +26,43 @@ h2{font-size:14px;margin:0 0 10px;color:var(--hint);font-weight:600}
 .tog input{width:44px;height:24px;flex:none;accent-color:var(--accent)}
 .ro .seg button{pointer-events:none;opacity:.75}
 #save{position:fixed;left:16px;right:16px;bottom:16px;border:0;border-radius:12px;padding:14px;font-size:17px;font-weight:700;background:var(--accent);color:var(--accent-fg)}
-#save:disabled{opacity:.45}
+#save:disabled{background:var(--bg);color:var(--hint);box-shadow:inset 0 0 0 1.5px var(--hint)}
+html:has(:focus-visible){scroll-padding:90px 0 100px}
 </style>
 </head>
 <body>
 <h1 id="title">요약 봇 설정</h1>
 <div class="sub" id="role"></div>
-<div id="msg">불러오는 중…</div>
+<div id="msg" role="status">불러오는 중…</div>
 
 <section id="mine" hidden>
   <h2>내 설정</h2>
   <div class="tog">
-    <div><div class="label">내 메시지 제외</div>
-      <div class="help">켜면 이 방에서 내 메시지를 저장·요약하지 않고, 저장돼 있던 내 메시지도 지워요(예전 일부 제외, 7일 뒤엔 모두 사라짐). 관리자에게는 인원만 보여요.</div></div>
-    <input type="checkbox" id="optout" aria-label="내 메시지 제외">
+    <div><label class="label" for="optout">내 메시지 제외</label>
+      <div class="help">켜면 이 방에서 내 메시지를 저장·요약하지 않고, 저장돼 있던 내 메시지도 지웁니다. 다른 사람에게는 인원만 보입니다. 다만 요약에 내 말이 빠지므로 짐작할 수는 있습니다.</div></div>
+    <input type="checkbox" id="optout">
   </div>
 </section>
 
 <div id="admin" hidden>
   <section>
     <h2>말투와 어휘</h2>
-    <div class="row"><div class="label">말투</div><div class="seg" data-key="tone"></div></div>
-    <div class="row"><div class="label">어휘</div><div class="seg" data-key="vocab"></div></div>
+    <div class="row"><div class="label">말투</div><div class="seg" data-key="tone" role="group" aria-label="말투"></div></div>
+    <div class="row"><div class="label">어휘</div><div class="seg" data-key="vocab" role="group" aria-label="어휘"></div></div>
   </section>
   <section>
     <h2>무엇을, 얼마나</h2>
-    <div class="row"><div class="label">요약 초점</div><div class="seg" data-key="focus"></div></div>
-    <div class="row"><div class="label">상세 분량</div><div class="seg" data-key="detail_lines"></div>
-      <div class="tog"><span>상세를 펼친 채로 보내기</span><input type="checkbox" data-bool="expanded" aria-label="상세를 펼친 채로 보내기"></div></div>
-    <div class="row"><div class="label">기본 범위 <span class="help">(숫자 없이 /sum)</span></div><div class="seg" data-key="default_range"></div></div>
+    <div class="row"><div class="label">요약 초점</div><div class="seg" data-key="focus" role="group" aria-label="요약 초점"></div></div>
+    <div class="row"><div class="label">상세 분량</div><div class="seg" data-key="detail_lines" role="group" aria-label="상세 분량"></div>
+      <label class="tog"><span>상세를 펼친 채로 보내기</span><input type="checkbox" data-bool="expanded"></label></div>
+    <div class="row"><div class="label">기본 범위 <span class="help">(숫자 없이 /sum)</span></div><div class="seg" data-key="default_range" role="group" aria-label="기본 범위"></div></div>
   </section>
   <section>
     <h2>읽기</h2>
-    <div class="tog"><span>사진 내용</span><input type="checkbox" data-media="photo" aria-label="사진 내용"></div>
-    <div class="tog"><span>음성 받아쓰기</span><input type="checkbox" data-media="voice" aria-label="음성 받아쓰기"></div>
-    <div class="tog"><span>유튜브 영상 요약</span><input type="checkbox" data-media="youtube" aria-label="유튜브 영상 요약"></div>
-    <div class="tog"><span>링크 제목</span><input type="checkbox" data-media="link" aria-label="링크 제목"></div>
+    <label class="tog"><span>사진 내용</span><input type="checkbox" data-media="photo"></label>
+    <label class="tog"><span>음성 받아쓰기</span><input type="checkbox" data-media="voice"></label>
+    <label class="tog"><span>유튜브 영상 요약</span><input type="checkbox" data-media="youtube"></label>
+    <label class="tog"><span>링크 제목</span><input type="checkbox" data-media="link"></label>
     <div class="help" id="excluded" style="padding-bottom:10px"></div>
   </section>
 </div>
@@ -82,6 +84,11 @@ const $ = (s) => document.querySelector(s);
 let state = null, draft = null;
 
 function msg(text) { $("#msg").textContent = text || ""; }
+function pick() {  // 무엇이든 새로 고르면 지난 안내를 지움. 두 줄 안내였어도 아래가 올라오지 않게 높이는 남김
+  const m = $("#msg"); m.style.minHeight = m.offsetHeight + "px";
+  msg(""); render();
+}
+const same = (a, b) => JSON.stringify(editable(a)) === JSON.stringify(editable(b));
 function editable(s) {
   return { tone: s.tone, vocab: s.vocab, focus: s.focus, detail_lines: s.detail_lines,
            expanded: s.expanded, default_range: s.default_range, media: s.media };
@@ -90,69 +97,84 @@ async function api(method, body) {
   // 페이지 주소(…/Prod/settings, 끝 슬래시 있어도)에서 API 주소를 만듦
   const base = location.pathname.replace(/\/settings\/?$/, "/settings/api");
   const url = base + (method === "GET" ? "?t=" + encodeURIComponent(token) : "");
+  const lock = (on) => ["#mine", "#admin", "#save"].forEach((s) => { $(s).inert = on; });
+  const at = document.activeElement, cut = new AbortController(), timer = setTimeout(() => cut.abort(), 35000);  // 응답이 끝내 없으면 35초에 풂
+  lock(true);
   const res = await fetch(url, {
-    method, headers: { "Authorization": "tma " + initData, "Content-Type": "application/json" },
+    method, signal: cut.signal, headers: { "Authorization": "tma " + initData, "Content-Type": "application/json" },
     body: method === "POST" ? JSON.stringify(Object.assign({ t: token }, body)) : undefined,
-  });
-  const data = await res.json().catch(() => ({ error: "응답을 읽지 못했어요." }));
-  if (!res.ok) throw Object.assign(new Error(data.error || "오류가 났어요."), { status: res.status });
+  }).catch(() => { throw new Error("연결이 끊겼습니다. " + (method === "GET" ? "창을 닫고 설정을 다시 열어 주세요." : "잠시 뒤 다시 눌러 주세요.")); })
+    .finally(() => { clearTimeout(timer); lock(false); if (at) at.focus({ preventScroll: true }); });
+  const data = await res.json().catch(() => ({ error: "응답을 읽지 못했습니다." }));
+  if (!res.ok) throw Object.assign(new Error(data.error || "오류가 났습니다."), { status: res.status });
   return data;
 }
 function render() {
   $("#title").textContent = state.chat_title || "요약 봇 설정";
-  $("#role").textContent = state.is_admin ? "관리자 · 이 방의 요약 설정을 바꿀 수 있어요" : "멤버 · 요약 설정은 관리자만 바꿀 수 있어요";
+  $("#role").textContent = state.is_admin ? "관리자 · 이 방의 요약 설정을 바꿀 수 있습니다" : "멤버 · 요약 설정은 관리자만 바꿀 수 있습니다";
   $("#mine").hidden = false;
   $("#admin").hidden = false;
   $("#admin").classList.toggle("ro", !state.is_admin);
   $("#optout").checked = state.me.opted_out;
   document.querySelectorAll(".seg").forEach((el) => {
     const key = el.dataset.key;
-    el.innerHTML = "";
-    OPTIONS[key].forEach(([value, label]) => {
-      const b = document.createElement("button");
+    OPTIONS[key].forEach(([value, label], i) => {
+      const b = el.children[i] || el.appendChild(document.createElement("button"));  // 다시 그려도 새로 만들지 않음 (초점이 남게)
       b.textContent = label;
       b.className = draft[key] === value ? "on" : "";
-      b.onclick = () => { draft[key] = value; render(); };
-      el.appendChild(b);
+      b.setAttribute("aria-pressed", draft[key] === value);
+      b.disabled = !state.is_admin;
+      b.onclick = () => { draft[key] = value; pick(); };
     });
   });
   document.querySelectorAll("[data-bool]").forEach((el) => {
     el.checked = !!draft[el.dataset.bool];
     el.disabled = !state.is_admin;
-    el.onchange = () => { draft[el.dataset.bool] = el.checked; render(); };
+    el.onchange = () => { draft[el.dataset.bool] = el.checked; pick(); };
   });
   document.querySelectorAll("[data-media]").forEach((el) => {
     el.checked = !!draft.media[el.dataset.media];
     el.disabled = !state.is_admin;
-    el.onchange = () => { draft.media[el.dataset.media] = el.checked; render(); };
+    el.onchange = () => { draft.media[el.dataset.media] = el.checked; pick(); };
   });
   $("#excluded").textContent = "'내 메시지 제외'를 켠 멤버: " + state.settings.excluded_count + "명";
   $("#save").hidden = !state.is_admin;
-  $("#save").disabled = JSON.stringify(editable(draft)) === JSON.stringify(editable(state.settings));
+  $("#save").disabled = same(draft, state.settings);
+  tg.isClosingConfirmationEnabled = !$("#save").disabled;  // 저장하지 않고 닫으려 하면 텔레그램이 되물음
 }
 function load(data) { state = data; draft = JSON.parse(JSON.stringify(data.settings)); render(); }
-async function init() {
-  if (!initData) { msg("텔레그램 안에서 열어 주세요. 단톡방에서 /settings 를 치면 링크가 와요."); return; }
-  try { load(await api("GET")); msg(""); } catch (e) { msg(e.message); }
+async function init(note) {
+  if (!initData) { msg("텔레그램 안에서 열어 주세요. 단톡방에서 /settings 를 치면 링크가 옵니다."); return; }
+  try { load(await api("GET")); msg(note); } catch (e) { msg(e.message); }
 }
 $("#save").onclick = async () => {
   $("#save").disabled = true;
   msg("저장하는 중…");
   try {
     load(await api("POST", { action: "save", settings: editable(draft), version: state.settings.version }));
-    msg("저장했어요. 1분 안에 요약에 반영돼요.");
+    msg("저장했습니다. 다음 요약부터 반영됩니다.");
   } catch (e) {
     msg(e.message);
-    if (e.status === 409) init(); else render();
+    if (e.status === 409) {
+      const mine = draft;
+      await init("그사이 설정이 바뀌어 새로 불러왔습니다. 저장되지 않은 것은 다시 골라 주세요.");
+      if (same(mine, state.settings)) msg("저장했습니다. 다음 요약부터 반영됩니다.");  // 앞서 저장됐는데 응답만 끊긴 것
+    }
+    render();
   }
 };
+const ask = (text) => new Promise((ok, no) => {
+  try { tg.showConfirm(text, ok); }
+  catch (e) { no(new Error("이 텔레그램에서는 여기서 켤 수 없습니다. 앱을 업데이트하거나 단톡방에서 /optout 을 쳐 주세요.")); }
+});
 $("#optout").onchange = async (ev) => {
   const on = ev.target.checked;
-  msg(on ? "제외하는 중…" : "되돌리는 중…");
   try {
+    if (on && !(await ask("저장된 내 메시지를 지웁니다. 되돌릴 수 없습니다. 계속할까요?"))) { ev.target.checked = false; return; }
+    msg(on ? "제외하는 중…" : "되돌리는 중…");
     const data = await api("POST", { action: "optout", value: on });
-    load(data);
-    msg(on ? "제외했어요. 저장돼 있던 내 메시지 " + (data.deleted || 0) + "개를 지웠어요." : "다시 요약에 포함해요.");
+    state.me = data.me; state.settings.excluded_count = data.settings.excluded_count; render();
+    msg(on ? "제외했습니다. 저장돼 있던 내 메시지" + (data.deleted ? " " + data.deleted + "개를" : "도 모두") + " 지웠습니다." : "다시 요약에 포함합니다.");
   } catch (e) { ev.target.checked = !on; msg(e.message); }
 };
 init();
