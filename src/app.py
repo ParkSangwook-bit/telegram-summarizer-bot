@@ -167,6 +167,16 @@ def request_video_summaries(text, media=None):
             continue
         invoke_worker({'video_id': video_id})
 
+def video_part(video_id):
+    """ 모델에게 보일 유튜브 영상 (앞부분만, 프레임은 드문드문) """
+    config = settings.VideoConfig
+    return types.Part(file_data=types.FileData(file_uri=f"https://www.youtube.com/watch?v={video_id}", mime_type="video/*"),
+                      video_metadata=types.VideoMetadata(fps=config.FPS, end_offset=f"{config.MAX_SECONDS}s"))
+
+def get_video_memo(video_id):
+    """ 미리 만들어 둔 영상의 자세한 메모 (대화 봇이 읽음). 없으면 빈 글 """
+    return (table.get_item(Key={'chat_id': VIDEO_PARTITION, 'timestamp': video_id}).get('Item') or {}).get('memo') or ""
+
 def get_video_summaries(video_ids):
     """ {영상 ID: 요약} (요약이 끝난 것만) """
     if not video_ids:
@@ -313,17 +323,13 @@ def describe_media_file(event):
         return {'status': 'failed'}
 
 def summarize_video(video_id):
-    """ 유튜브 영상을 요약해 VIDEO_SUMMARY 파티션에 저장 """
+    """ 유튜브 영상을 한 번 보고 짧은 요약(/sum용)과 자세한 메모(대화 봇용)를 VIDEO_SUMMARY 파티션에 저장 """
     item = {'chat_id': VIDEO_PARTITION, 'timestamp': video_id, 'message_id': 0}
     try:
         config = settings.VideoConfig
         response = client.models.generate_content(
             model=settings.AIConfig.MODEL_NAME,
-            contents=[
-                types.Part(file_data=types.FileData(file_uri=f"https://www.youtube.com/watch?v={video_id}", mime_type="video/*"),
-                           video_metadata=types.VideoMetadata(fps=config.FPS, end_offset=f"{config.MAX_SECONDS}s")),
-                config.PROMPT,
-            ],
+            contents=[video_part(video_id), config.PROMPT],
             config=types.GenerateContentConfig(
                 thinking_config=types.ThinkingConfig(thinking_level=settings.AIConfig.THINKING_LEVEL),
                 media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW,  # 내용 파악엔 저해상도로 충분
@@ -332,8 +338,10 @@ def summarize_video(video_id):
             ),
         )
         log_model_verdict("video", response)
-        summary = (response.text or "").strip()
-        item.update(status='done' if summary else 'failed', summary=clip(summary, config.SUMMARY_LENGTH),
+        # 나누는 줄을 빠뜨렸으면 첫 줄을 요약으로 봄
+        text = (response.text or "").strip()
+        summary, _, memo = (part.strip() for part in text.partition(config.SPLIT if config.SPLIT in text else "\n"))
+        item.update(status='done' if summary else 'failed', summary=clip(summary, config.SUMMARY_LENGTH), memo=memo[:config.MEMO_LENGTH],
                     ttl=int(time.time()) + config.TTL_DAYS * 24 * 60 * 60)
     except Exception as e:
         print(f"Video Summary Error: {video_id}: {e}")
@@ -390,10 +398,7 @@ def describe_in_detail(event):
     kind = event['kind']
     extra = {}
     if kind == 'youtube':
-        video = settings.VideoConfig
-        contents = [types.Part(file_data=types.FileData(file_uri=f"https://www.youtube.com/watch?v={youtube_ids(event['url'])[0]}", mime_type="video/*"),
-                               video_metadata=types.VideoMetadata(fps=video.FPS, end_offset=f"{video.MAX_SECONDS}s")),
-                    config.YOUTUBE]
+        contents = [video_part(youtube_ids(event['url'])[0]), config.YOUTUBE]
         extra['media_resolution'] = types.MediaResolution.MEDIA_RESOLUTION_LOW
     elif kind == 'page':
         try:
@@ -506,11 +511,12 @@ def context_mark(msg, target):
         mark += f"[{edited[5:7]}/{edited[8:10]} {edited[11:16]}에 고친 글] " if edited[:10] > msg['timestamp'][:10] else f"[{edited[11:16]}에 고친 글] "
     return mark + (f"[{msg['forward_from']}의 글을 전달] " if msg.get('forward_from') else "")
 
-def format_messages_to_xml(messages, number=None):
+def format_messages_to_xml(messages, number=None, to_bot=False):
     """
     args:
         messages (list): 메시지 딕셔너리 리스트
         number (함수): 글 번호를 n="..."으로 보일 글인지 (대화 봇이 파일이나 근거가 된 글을 가리킬 때만)
+        to_bot (bool): 대화 봇에게 한 말을 to="bot"으로 밝힐지 (요약할 때만)
     features:
         메시지 경계와 화자를 분명히 하는 XML 변환
         (참고: 토큰은 "이름: 말" 줄 형식보다 많음. 2026-10-11 실측, 메시지 100개 기준 2,399 vs 821)
@@ -537,7 +543,8 @@ def format_messages_to_xml(messages, number=None):
         text = html.escape(context_mark(msg, target) + msg['message'])
         by_id[msg.get('message_id')] = previous = msg
         n = f' n="{msg["message_id"]}"' if number and number(msg) else ""
-        xml += f'<l{n} u="{user}" t="{time_str}">{text}</l>\n'
+        to = ' to="bot"' if to_bot and msg.get('to_bot') else ""
+        xml += f'<l{n} u="{user}" t="{time_str}"{to}>{text}</l>\n'
         
     xml += "</logs>"
 
@@ -1250,6 +1257,9 @@ async def send_summary(bot, chat_id, limit, since=None, since_kind='reply'):
     try:
         # 방 설정(말투·어휘·초점·줄 수)이 기본값이 아니면 프롬프트 끝에 <chat_style>을 덧붙임
         prompt = build_system_prompt(cfg)
+        if any(m.get('to_bot') for m in chat_history):
+            end = prompt.rindex("</system_instruction>")
+            prompt = prompt[:end] + settings.PromptConfig.TO_BOT + prompt[end:]
         config = generate_config if prompt is settings.PromptConfig.SYSTEM_TEMPLATE else generate_config.model_copy(update={'system_instruction': prompt})
 
         # AI에게 요약 생성 요청 (대화 XML 뒤에 번호 붙은 사진·음성). 붙인 것 때문에 거절당하면 글만으로 한 번 더
@@ -1260,7 +1270,7 @@ async def send_summary(bot, chat_id, limit, since=None, since_kind='reply'):
             try:
                 response = client.models.generate_content(
                     model=settings.AIConfig.SUMMARY_MODEL_NAME,
-                    contents=[format_messages_to_xml(messages), *media_parts],
+                    contents=[format_messages_to_xml(messages, to_bot=True), *media_parts],
                     config=config,
                 )
             except genai.errors.ClientError as e:
@@ -1506,6 +1516,9 @@ async def main_logic(event, context):
                 # 본인이 제외를 켠 멤버의 메시지는 아예 저장하지 않음 (남이 전달한 것도)
                 if wrote({'user_id': sender_id, **info}, cfg['excluded_ids']):
                     return {"statusCode": 200, "body": "Opted out"}
+                if os.environ.get("TALK_BOT_TOKEN"):
+                    import talk
+                    info.update(await talk.said_to_me(message))
                 item = save_message_to_db(
                     chat_id=chat_id,
                     message_id=message.message_id,

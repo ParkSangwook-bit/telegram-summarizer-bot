@@ -64,6 +64,15 @@ def is_called(message, me):
     name = me.first_name if me.username else ""
     return len(name) >= 2 and bool(re.search(rf"(?<![가-힣A-Za-z]){re.escape(name)}(?:{PARTICLES})?(?![가-힣A-Za-z])", text, re.I))
 
+async def said_to_me(message):
+    """ 요약 봇이 글을 저장할 때 함께 남길 표시: 대화 봇이 있는 방에서 대화 봇을 부른 글이면 {'to_bot': True}. 여기서 실패해도 글은 저장되게 함 """
+    try:
+        async with app.QuietBot(token=token()) as bot:
+            return {'to_bot': True} if is_called(message, await who_am_i(bot)) and memory.room(message.chat.id) else {}
+    except Exception as e:
+        print(f"Said To Bot Error: {type(e).__name__}")
+        return {}
+
 def mark(chat_id, name, seconds, only_if_free=False):
     """ 방마다 '기다리는 중', '불려서 답하는 중' 표시를 남김. seconds가 지나면 저절로 풀림. only_if_free면 이미 있을 때 False """
     now = int(time.time())
@@ -332,7 +341,7 @@ class Toolbox:
     def __init__(self, event, cfg, history, deadline):
         self.event, self.cfg, self.chat_id, self.deadline = event, cfg, event['chat_id'], deadline
         self.saved, self.pages, self.queries = False, {}, []
-        self.files, self.urls, self.history = {}, set(), []
+        self.files, self.urls, self.history, self.memos_read = {}, set(), [], set()
         self.know(history)
         self.files.update({f['n']: {**f, 'token': token()} for f in event.get('files') or []})  # 이 봇이 받은 파일 번호는 이 봇의 토큰으로만 받을 수 있음
         self.add_urls(event['text'], event.get('quoted'))
@@ -387,13 +396,23 @@ class Toolbox:
         if url not in self.urls and app.clean_url(url) not in self.urls:  # 읽은 글이 시켜서 대화 내용을 붙인 주소를 열지 못하게
             return {'error': "that link is not in the chat or the search results"}
         if app.youtube_ids(url):
-            return {'result': app.describe_in_detail({'kind': 'youtube', 'url': url})} if self.cfg['media']['youtube'] else {'error': "reading videos is turned off in this room"}
+            return self.read_video(app.youtube_ids(url)[0], question) if self.cfg['media']['youtube'] else {'error': "reading videos is turned off in this room"}
         if not self.cfg['media']['link']:
             return {'error': "reading links is turned off in this room"}
         text = app.fetch_page_text(url)
         if len(text) < app.settings.DetailConfig.PAGE_MIN_CHARS:  # 로그인 벽이나 스크립트로만 그리는 페이지
             return {'result': app.describe_in_detail({'kind': 'page', 'url': url})[:TalkConfig.PAGE_CHARS]}
         response = ask_model("talk-page", AIConfig.MODEL_NAME, None, [f"{TalkConfig.READ_PAGE}{question}\n\n<page>\n{html.escape(text)}\n</page>"], None, self.left())
+        return {'result': (response.text or "")[:TalkConfig.PAGE_CHARS]}
+
+    def read_video(self, video_id, question):
+        """ 요약 봇이 미리 적어 둔 메모를 먼저 줌. 메모가 없거나, 메모를 읽고도 다시 물으면 그 질문을 들고 영상을 봄 """
+        memo = "" if video_id in self.memos_read else app.get_video_memo(video_id)
+        if memo:
+            self.memos_read.add(video_id)
+            return {'notes': memo, 'about': "Notes made when the link was posted, from the first 20 minutes. If they do not answer the question, call read_page once more with the same link to watch the video itself."}
+        response = ask_model("talk-video", AIConfig.MODEL_NAME, None, [app.video_part(video_id), app.settings.VideoConfig.WATCH + question], None, self.left(),
+                             media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW)
         return {'result': (response.text or "")[:TalkConfig.PAGE_CHARS]}
 
     def look_at_media(self, n, question):
