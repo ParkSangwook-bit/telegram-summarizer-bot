@@ -195,9 +195,11 @@ def log_model_verdict(where, response):
         print(f"Model Verdict [{where}] unreadable: {e}")
 
 def media_worker_handler(event, context):
-    """ 작업 함수 진입점 (요약 봇이 비동기로 호출): 답장 상세 읽기 / 유튜브 영상 요약 / 사진·음성 설명 """
+    """ 작업 함수 진입점 (요약 봇이 비동기로 호출): 답장 상세 읽기 / 대화 참여 / 유튜브 영상 요약 / 사진·음성 설명 """
     if event.get('task') == 'detail':
         return handle_detail(event)
+    if event.get('task') == 'talk':
+        return handle_talk(event)
     if 'video_id' in event:
         return summarize_video(event['video_id'])
     return describe_media_file(event)
@@ -444,12 +446,13 @@ def handle_detail(event):
     run_with_retry(lambda: send_reply(event['chat_id'], event['reply_to'], text), sending=True)
     return {'status': status}
 
-def get_clean_chat_history(chat_id, limit=100, since=None):
+def get_clean_chat_history(chat_id, limit=100, since=None, with_bot=False):
     """
     args:
         chat_id (int): 텔레그램 채팅 ID
         limit (int): 가져올 메시지 수
         since (str): 이 시각(ISO, KST) 이후만 (답장한 지점부터 요약할 때)
+        with_bot (bool): 봇이 대화에 참여해 한 말도 넣을지 (요약에는 넣지 않음)
     features:
         DynamoDB에서 메시지 히스토리를 가져오고 중복을 제거
     """
@@ -461,9 +464,10 @@ def get_clean_chat_history(chat_id, limit=100, since=None):
         response = table.query(
             KeyConditionExpression=condition,
             ScanIndexForward=False, # 최신순 조회
-            Limit=int(limit * 1.5)
+            Limit=int(limit * 1.5),
+            ConsistentRead=with_bot,  # 방금 부른 글까지 보이게
         )
-        items = response.get('Items', [])
+        items = [i for i in response.get('Items', []) if with_bot or not i.get('from_bot')]
         
         # 시간순 정렬 (과거 -> 현재): 수정본 덮어쓰기 위함
         items.sort(key=lambda x: x['timestamp'])
@@ -897,7 +901,7 @@ _prompt_cache = {}
 def default_chat_settings():
     c = settings.ChatConfig
     return {'tone': c.TONE[0], 'vocab': c.VOCAB[0], 'focus': c.FOCUS[0], 'detail_lines': c.DETAIL_LINES[0],
-            'expanded': False, 'default_range': c.DEFAULT_RANGE[0], 'media': {k: True for k in c.MEDIA_KEYS},
+            'expanded': False, 'default_range': c.DEFAULT_RANGE[0], 'talk': c.TALK[0], 'media': {k: True for k in c.MEDIA_KEYS},
             'excluded_ids': set(), 'version': 0}
 
 def clean_chat_settings(raw):
@@ -906,7 +910,7 @@ def clean_chat_settings(raw):
     cfg = default_chat_settings()
     if not raw:
         return cfg
-    for key, allowed in (('tone', c.TONE), ('vocab', c.VOCAB), ('focus', c.FOCUS), ('default_range', c.DEFAULT_RANGE)):
+    for key, allowed in (('tone', c.TONE), ('vocab', c.VOCAB), ('focus', c.FOCUS), ('default_range', c.DEFAULT_RANGE), ('talk', c.TALK)):
         if raw.get(key) in allowed:
             cfg[key] = raw[key]
     # 항목마다 따로 검증 (하나가 깨져도 제외 목록은 반드시 읽음)
@@ -1342,12 +1346,13 @@ async def handle_about(update, context):
         "- <code>/sum</code>: 최근 대화 요약. 보통 100개이고 방 설정에서 바꿀 수 있음 (<code>/sum 200</code>처럼 개수 지정, 최대 500)\n"
         "- 요약 아래 버튼으로 더 많은 대화를 다시 요약\n"
         "- 메시지에 답장으로 <code>/sum</code>: 그 메시지부터 요약 (링크·사진·음성이면 그것만 자세히)\n"
+        "- 대화 참여(방 설정에서 켬): <code>@massummarizer_bot</code>을 붙이거나 봇의 글에 답장하면 대답하고, '검색해줘'라고 하면 구글에서 찾아 답함. '가끔 끼어들기'를 켜면 스스로도 말함\n"
         "- <code>/settings</code>: 이 방의 요약 설정 (관리자는 말투·범위·읽기 설정, 누구나 내 메시지 제외)\n"
         "- <code>/optout</code>·<code>/optin</code>: 내 메시지를 이 방에서 저장·요약하지 않기 / 되돌리기 (방에 보이지 않게 하려면 <code>/settings</code> 화면에서)\n"
         "- 사진과 1분 안쪽 음성은 내용까지 읽고, 동영상·파일은 표식과 캡션으로 요약에 포함 (읽기는 방 설정에서 끌 수 있음)\n"
         "- 링크는 페이지 제목·설명을, 유튜브는 영상 요약까지 읽어 요약에 포함\n"
         "- 대화 자동 저장 및 7일 뒤 삭제 (텔레그램에서 지운 글도 봇은 알 수 없어 그때까지 남음)\n"
-        "- 사진·짧은 음성·유튜브 링크는 올라올 때, 글은 요약할 때 구글 Gemini로 보냄 (구글은 악용을 살피려고 55일 보관)\n\n"
+        "- 사진·짧은 음성·유튜브 링크는 올라올 때, 글은 요약할 때와 봇이 대화에 참여할 때 구글 Gemini로 보냄 (구글은 악용을 살피려고 55일 보관)\n\n"
         f"📅 <b>마지막 업데이트:</b> {settings.LAST_UPDATE}"
     )
 
@@ -1378,6 +1383,172 @@ async def handle_about(update, context):
 #         "- 그 외 대화는 자동으로 기록됩니다."
 #     )
 #     await context.bot.send_message(chat_id=update.effective_chat.id, text=help_text, parse_mode='Markdown')
+
+# ===============================================================
+# 대화 참여 (챗봇): 부르면 답하고, 'join'인 방에서는 스스로 끼어들기도 함. 모두 작업 함수가 함
+# ===============================================================
+
+def is_called(message, bot_id):
+    """ 봇을 불렀는지: 글 속의 @봇이름, 또는 봇의 글에 답장 """
+    mentions = message.parse_entities(['mention']) if message.text else message.parse_caption_entities(['mention']) if message.caption else {}
+    replied = message.reply_to_message
+    return (any(name.lower() == "@" + settings.TalkConfig.BOT_USERNAME.lower() for name in mentions.values())
+            or bool(replied and replied.from_user and replied.from_user.id == bot_id))
+
+def start_listening(chat_id):
+    """ 끼어들 틈을 기다리는 작업을 방마다 하나만 띄움 (동시에 돌 수 있는 함수가 계정에 10개뿐). 끝나지 못한 것은 2분 뒤 풀림 """
+    now = int(time.time())
+    try:
+        table.put_item(
+            Item={'chat_id': STATE_PARTITION, 'timestamp': f"{chat_id}:listening", 'message_id': 0, 'busy_until': now + 120, 'ttl': now + 24 * 60 * 60},
+            ConditionExpression='attribute_not_exists(busy_until) OR busy_until < :now',
+            ExpressionAttributeValues={':now': now},
+        )
+        return True
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            print(f"Talk Lock Error: {e}")
+        return False
+
+def request_talk(message, item, cfg, called):
+    """ 방 설정에 따라 대답(부른 글)이나 끼어들기(그 밖의 글)를 작업 함수에 맡김 """
+    if not item or cfg['talk'] == 'off':
+        return
+    if called:
+        replied, quoted = message.reply_to_message, None
+        # 답장한 글도 넘김 (요약처럼 저장하지 않은 봇의 글, 오래된 글). 제외를 켠 사람의 글은 넘기지 않음
+        if replied and not wrote({'user_id': getattr(replied.from_user, 'id', None), **context_info(replied)}, cfg['excluded_ids']):
+            quoted = clip(replied.text or replied.caption or "", 500)
+        invoke_worker({'task': 'talk', 'kind': 'call', 'chat_id': item['chat_id'], 'message_id': item['message_id'],
+                       'user': item['user_name'], 'text': item['message'], 'quoted': quoted})
+    elif cfg['talk'] == 'join' and start_listening(item['chat_id']):
+        invoke_worker({'task': 'talk', 'kind': 'join', 'chat_id': item['chat_id']})
+
+def wait_for_pause(chat_id):
+    """ 새 글이 잠깐 멎을 때까지 기다림 (쉬지 않고 떠들면 MAX_WAIT까지만) """
+    seen, began = None, time.monotonic()
+    while time.monotonic() - began < settings.TalkConfig.MAX_WAIT:
+        time.sleep(settings.TalkConfig.PAUSE_SECONDS)
+        last = [m['message_id'] for m in get_clean_chat_history(chat_id, 2, with_bot=True)[-1:]]
+        if last == seen:
+            return
+        seen = last
+
+def talk_prompt(cfg, template):
+    """ 방에서 고른 말투를 넣은 지시문 """
+    talk, tone = settings.TalkConfig, cfg['tone']
+    if tone == settings.ChatConfig.TONE[0] and talk.PLAIN_TONE in settings.PERSONAS:
+        tone = talk.PLAIN_TONE
+    voice = settings.PERSONAS[tone]
+    return template.replace("[[NAME]]", talk.BOT_NAME).replace("[[RULE]]", voice['rule']).replace("[[SHORT]]", voice['short'])
+
+def ask_model(where, model, system, contents, search=False):
+    """ 대화 참여용 Gemini 호출. 검색 창구를 바꾸려면 여기의 google_search와 search_sources만 고치면 됨 """
+    response = client.models.generate_content(
+        model=model,
+        contents=contents,
+        config=types.GenerateContentConfig(
+            system_instruction=system,
+            thinking_config=types.ThinkingConfig(thinking_level=settings.AIConfig.THINKING_LEVEL),
+            safety_settings=settings.AIConfig.SAFETY_SETTINGS,
+            http_options=types.HttpOptions(timeout=settings.TalkConfig.TIMEOUT_MS),
+            tools=[types.Tool(google_search=types.GoogleSearch())] if search else None,
+        ),
+    )
+    log_model_verdict(where, response)
+    return response
+
+def search_sources(response):
+    """ 구글 검색으로 답했을 때 붙일 출처와 검색어 링크 (HTML). 실제로 검색하지 않았으면 그렇다고 밝힘 """
+    meta = getattr((response.candidates or [None])[0], 'grounding_metadata', None)
+    link = lambda url, name: f'<a href="{html.escape(url)}">{html.escape(clip(name, 40))}</a>'
+    pages = {}
+    for chunk in getattr(meta, 'grounding_chunks', None) or []:
+        if chunk.web and chunk.web.uri:
+            pages.setdefault(chunk.web.title or urlparse(chunk.web.uri).hostname or "출처", chunk.web.uri)
+    queries = getattr(meta, 'web_search_queries', None) or []
+    if not queries and not pages:
+        return "\n\n(검색 결과를 받지 못해 아는 대로 답했습니다)"
+    lines = ["🔗 " + " · ".join(link(url, name) for name, url in list(pages.items())[:settings.TalkConfig.SOURCES])] if pages else []
+    if queries:
+        lines.append("🔎 " + " · ".join(link("https://www.google.com/search?q=" + quote(q), q) for q in queries[:2]))
+    return "\n\n" + "\n".join(lines)
+
+async def show_typing(chat_id):
+    """ '입력 중' 표시. 못 보여도 할 일은 이어서 함 """
+    try:
+        async with QuietBot(token=os.environ.get("TELEGRAM_TOKEN")) as bot:
+            await bot.send_chat_action(chat_id=chat_id, action='typing')
+    except telegram.error.TelegramError as e:
+        print(f"Typing Error: {type(e).__name__}")
+
+async def say(chat_id, text, extra="", reply_to=None):
+    """ 봇의 말을 보냄. extra는 이미 HTML인 출처 줄 """
+    async with QuietBot(token=os.environ.get("TELEGRAM_TOKEN")) as bot:
+        return await bot.send_message(
+            chat_id=chat_id, text=html.escape(text, quote=False) + extra, parse_mode='HTML', disable_web_page_preview=True,
+            reply_parameters=telegram.ReplyParameters(message_id=reply_to, allow_sending_without_reply=True) if reply_to else None)
+
+def handle_talk(event):
+    """ 작업 함수: 부른 글에 답하거나, 말할 틈이 나면 끼어들지 정하고 한마디 함 """
+    talk, chat_id, called = settings.TalkConfig, event['chat_id'], event['kind'] == 'call'
+    reply_to = event.get('message_id')
+    try:
+        if not called:
+            wait_for_pause(chat_id)
+        cfg = get_chat_settings(chat_id, fresh=True)
+        if cfg['talk'] == 'off' or not (called or cfg['talk'] == 'join'):  # 기다리는 사이에 설정이 바뀜
+            return {'status': 'off'}
+        history = [m for m in get_clean_chat_history(chat_id, talk.HISTORY, with_bot=True) if not wrote(m, cfg['excluded_ids'])]
+        messages = attach_media_text(history, cfg['media'])
+
+        if called:
+            asyncio.run(show_typing(chat_id))
+            links = recent_links(history, talk.LINKS) if cfg['media']['link'] else []
+            if links:
+                titles = asyncio.run(fetch_link_titles(links))
+                messages = attach_link_titles(messages, add_video_summaries(titles, links) if cfg['media']['youtube'] else titles)
+            search = bool(re.search(talk.SEARCH_WORDS, event['text']))
+            quoted = f"<quoted>{html.escape(event['quoted'])}</quoted>\n" if event.get('quoted') else ""
+            task = f"{quoted}<called by=\"{html.escape(event['user'])}\">{html.escape(event['text'])}</called>\n{talk.SEARCH if search else talk.CALL}"
+        else:
+            # 마지막 글이 봇의 말이거나, 방금 누가 봇을 불러 답하는 중이면 끼어들지 않음
+            recent = (datetime.now(timezone(timedelta(hours=9))) - timedelta(minutes=2)).isoformat()
+            last_said = max((i for i, m in enumerate(history) if m.get('from_bot')), default=-1)
+            waiting = history[last_said + 1:]
+            if not waiting or any(m.get('to_bot') and m['timestamp'] > recent for m in waiting):
+                return {'status': 'quiet'}
+            verdict = ask_model("talk-judge", settings.AIConfig.MODEL_NAME, talk_prompt(cfg, talk.JUDGE), [format_messages_to_xml(messages)])
+            if not (verdict.text or "").strip().upper().startswith("YES"):
+                return {'status': 'quiet'}
+            asyncio.run(show_typing(chat_id))
+            search, task = False, talk.JOIN
+
+        response = ask_model("talk", settings.AIConfig.SUMMARY_MODEL_NAME, talk_prompt(cfg, talk.SYSTEM), [f"{format_messages_to_xml(messages)}\n\n{task}"], search)
+        text = strip_tags((response.text or "").strip())[:talk.MAX_CHARS]
+        if not text:
+            raise ValueError("empty answer")
+        sent = run_with_retry(lambda: say(chat_id, text, search_sources(response) if search else "", reply_to), sending=True)
+    except Exception as e:
+        print(f"Talk Error: {event['kind']}: {type(e).__name__}: {e}")
+        alert_if_no_credit(e)
+        if called and not isinstance(e, telegram.error.TelegramError):  # 끼어들려다 실패한 것은 조용히 넘어감
+            run_with_retry(lambda: say(chat_id, "❌ Gemini 크레딧이 떨어져 대답하지 못했습니다. 봇 주인에게 알려 주세요." if getattr(e, 'code', None) == 402
+                                       else "❌ 지금은 대답하지 못했습니다. 잠시 뒤 다시 불러 주세요.", reply_to=reply_to), sending=True)
+        return {'status': 'failed'}
+    finally:
+        if not called:
+            table.delete_item(Key={'chat_id': STATE_PARTITION, 'timestamp': f"{chat_id}:listening"})
+    # 봇이 한 말도 7일 동안 남겨 다음 대화의 맥락으로 씀 (요약에는 넣지 않음)
+    save_message_to_db(chat_id, sent.message_id, talk.BOT_NAME, text, sent.date, media={'from_bot': True, **({'reply_to': reply_to} if reply_to else {})})
+    return {'status': 'done'}
+
+async def announce_talk(bot, chat_id, mode):
+    """ 대화 참여를 켰을 때 방에 하는 일과 약관을 알림 """
+    try:
+        await bot.send_message(chat_id=chat_id, text=settings.TalkConfig.NOTICE.format(how=settings.TalkConfig.HOW[mode]), parse_mode='HTML')
+    except telegram.error.TelegramError as e:
+        print(f"Talk Notice Error: {type(e).__name__}: {e}")
 
 # ===============================================================
 # 메인 로직 (Router)
@@ -1472,6 +1643,7 @@ async def main_logic(event, context):
                 # 본인이 제외를 켠 멤버의 메시지는 아예 저장하지 않음 (남이 전달한 것도)
                 if wrote({'user_id': sender_id, **info}, cfg['excluded_ids']):
                     return {"statusCode": 200, "body": "Opted out"}
+                called = cfg['talk'] != 'off' and bool(update.message) and is_called(message, bot.id)
                 item = save_message_to_db(
                     chat_id=chat_id,
                     message_id=message.message_id,
@@ -1479,12 +1651,14 @@ async def main_logic(event, context):
                     user_name=user.first_name if user else (message.sender_chat.title if message.sender_chat else "알 수 없음"),
                     text=text,
                     message_date=message.date,
-                    media={**(media_file(message) or {}), **info},
+                    media={**(media_file(message) or {}), **info, **({'to_bot': True} if called else {})},
                     user_id=sender_id
                 )
                 # 사진·음성은 설명을, 유튜브 링크는 영상 요약을 미리 맡김 (작업 함수가 비동기로 처리, 방 설정에서 끈 종류는 건너뜀)
                 request_media_description(item, cfg['media'])
                 request_video_summaries(text, cfg['media'])
+                if update.message:  # 고친 글에는 다시 말하지 않음
+                    request_talk(message, item, cfg, called)
 
         except Exception as e:
             print(f"Error: {type(e).__name__}: {e}")
@@ -1505,7 +1679,7 @@ def json_response(status, data):
 def validate_changes(raw):
     """ 관리자가 보낸 설정을 엄격히 검증 (모르는 키·허용 밖 값이 하나라도 있으면 None) """
     c = settings.ChatConfig
-    allowed = {'tone': c.TONE, 'vocab': c.VOCAB, 'focus': c.FOCUS, 'detail_lines': c.DETAIL_LINES, 'default_range': c.DEFAULT_RANGE}
+    allowed = {'tone': c.TONE, 'vocab': c.VOCAB, 'focus': c.FOCUS, 'detail_lines': c.DETAIL_LINES, 'default_range': c.DEFAULT_RANGE, 'talk': c.TALK}
     if not isinstance(raw, dict) or not raw or set(raw) - set(allowed) - {'expanded', 'media'}:
         return None
     clean = {}
@@ -1540,7 +1714,7 @@ def save_chat_settings(chat_id, changes, version, user_id):
 
 def public_settings(cfg):
     """ 페이지에 보낼 설정 (제외한 멤버는 누구인지 빼고 인원만) """
-    view = {k: cfg[k] for k in ('tone', 'vocab', 'focus', 'detail_lines', 'expanded', 'default_range', 'media', 'version')}
+    view = {k: cfg[k] for k in ('tone', 'vocab', 'focus', 'detail_lines', 'expanded', 'default_range', 'talk', 'media', 'version')}
     view['excluded_count'] = len(cfg['excluded_ids'])
     return view
 
@@ -1587,12 +1761,16 @@ async def settings_api(event):
             changes = validate_changes(body.get("settings"))
             if changes is None or not isinstance(body.get("version"), int):
                 return json_response(400, {"error": "허용되지 않는 값이 있습니다."})
+            before = get_chat_settings(chat_id, fresh=True)['talk']
             try:
                 save_chat_settings(chat_id, changes, body["version"], user['id'])
             except ClientError as e:
                 if e.response['Error']['Code'] == 'ConditionalCheckFailedException':
                     return json_response(409, {"error": "그사이 설정이 바뀌었습니다. 새로 불러옵니다."})
                 raise
+            if changes.get('talk', 'off') not in ('off', before):
+                async with QuietBot(token=os.environ.get("TELEGRAM_TOKEN")) as bot:
+                    await announce_talk(bot, chat_id, changes['talk'])
         else:
             return json_response(400, {"error": "잘못된 요청입니다."})
 

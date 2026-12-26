@@ -51,6 +51,11 @@ html:has(:focus-visible){scroll-padding:90px 0 100px}
     <div class="row"><div class="label">어휘</div><div class="seg" data-key="vocab" role="group" aria-label="어휘"></div></div>
   </section>
   <section>
+    <h2>대화 참여</h2>
+    <div class="row"><div class="label">봇이 대화에 끼는 방식</div><div class="seg" data-key="talk" role="group" aria-label="봇이 대화에 끼는 방식"></div>
+      <div class="help" style="padding-top:8px">부르기: @massummarizer_bot 을 붙이거나 봇의 글에 답장합니다. "검색해줘"라고 하면 구글에서 찾아 답합니다. 말투는 위에서 고른 것을 씁니다. 켜면 방에 안내와 약관을 올립니다.</div></div>
+  </section>
+  <section>
     <h2>무엇을, 얼마나</h2>
     <div class="row"><div class="label">요약 초점</div><div class="seg" data-key="focus" role="group" aria-label="요약 초점"></div></div>
     <div class="row"><div class="label">상세 분량</div><div class="seg" data-key="detail_lines" role="group" aria-label="상세 분량"></div>
@@ -74,6 +79,7 @@ const OPTIONS = {
   vocab: [["original", "원문 그대로"], ["easy", "쉬운 말"]],
   focus: [["auto", "자동"], ["chat", "수다"], ["study", "스터디·정보"], ["work", "업무"]],
   detail_lines: [[0, "한 줄만"], [3, "3줄"], [5, "5줄"], [7, "7줄"]],
+  talk: [["off", "끔"], ["call", "부를 때만"], ["join", "가끔 끼어들기"]],
   default_range: [["50", "50개"], ["100", "100개"], ["200", "200개"], ["since_last", "지난 요약 이후"]],
 };
 const tg = window.Telegram && window.Telegram.WebApp;
@@ -91,7 +97,7 @@ function pick() {  // 무엇이든 새로 고르면 지난 안내를 지움. 두
 const same = (a, b) => JSON.stringify(editable(a)) === JSON.stringify(editable(b));
 function editable(s) {
   return { tone: s.tone, vocab: s.vocab, focus: s.focus, detail_lines: s.detail_lines,
-           expanded: s.expanded, default_range: s.default_range, media: s.media };
+           expanded: s.expanded, default_range: s.default_range, talk: s.talk, media: s.media };
 }
 async function api(method, body) {
   // 페이지 주소(…/Prod/settings, 끝 슬래시 있어도)에서 API 주소를 만듦
