@@ -13,6 +13,10 @@ Parameters:
   GeminiApiKeyParameter:
     Type: String
     NoEcho: true # Gemini API 키가 노출되지 않도록 설정
+  TalkBotTokenParameter:
+    Type: String
+    NoEcho: true
+    Default: "" # 대화 봇의 토큰. 비워 두면 요약 봇만 씀 (scripts/connect_talk_bot.ps1 이 채움)
 
 # ===================================================================
 # AWS 자원 정의
@@ -49,6 +53,7 @@ Resources:
           TELEGRAM_TOKEN: !Ref TelegramTokenParameter
           GEMINI_API_KEY: !Ref GeminiApiKeyParameter
           DYNAMO_TABLE_NAME: !Ref ChatLogsTable
+          TALK_BOT_TOKEN: !Ref TalkBotTokenParameter
           MEDIA_WORKER_FUNCTION: !Ref MediaWorkerFunction # 유튜브 영상 요약·사진/음성 설명을 맡길 작업 함수
 
       Events:
@@ -58,6 +63,13 @@ Resources:
             Path: /bot
             Method: post
             # "암시적" API ->"명시적" API로 변경
+            RestApiId: !Ref SummarizerApi
+        # 대화 봇의 웹훅
+        TalkEvent:
+          Type: Api
+          Properties:
+            Path: /talk
+            Method: post
             RestApiId: !Ref SummarizerApi
         # 설정 페이지 (텔레그램 미니앱): 페이지와 그 API. 인증은 미니앱 서명(initData)으로 함수가 직접 확인
         SettingsPage:
@@ -95,9 +107,16 @@ Resources:
         - x86_64
       EventInvokeConfig:
         MaximumRetryAttempts: 0 # 실패해도 같은 작업을 다시 하지 않음 (영상의 pending 표시는 1일 뒤 만료)
+      Events:
+        DailyMemory: # 새벽 5시(한국 시각)에 대화 봇이 그날의 대화를 읽고 기억을 고침
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 20 * * ? *)
+            Input: '{"task": "memory"}'
       Environment:
         Variables:
           TELEGRAM_TOKEN: !Ref TelegramTokenParameter # 사진·음성 파일을 텔레그램에서 받음
+          TALK_BOT_TOKEN: !Ref TalkBotTokenParameter
           GEMINI_API_KEY: !Ref GeminiApiKeyParameter
           DYNAMO_TABLE_NAME: !Ref ChatLogsTable
       Policies:

@@ -51,11 +51,6 @@ html:has(:focus-visible){scroll-padding:90px 0 100px}
     <div class="row"><div class="label">어휘</div><div class="seg" data-key="vocab" role="group" aria-label="어휘"></div></div>
   </section>
   <section>
-    <h2>대화 참여</h2>
-    <div class="row"><div class="label">봇이 대화에 끼는 방식</div><div class="seg" data-key="talk" role="group" aria-label="봇이 대화에 끼는 방식"></div>
-      <div class="help" style="padding-top:8px">부르기: @massummarizer_bot 을 붙이거나 봇의 글에 답장합니다. "검색해줘"라고 하면 구글에서 찾아 답합니다. 말투는 위에서 고른 것을 씁니다. 켜면 방에 안내와 약관을 올립니다.</div></div>
-  </section>
-  <section>
     <h2>무엇을, 얼마나</h2>
     <div class="row"><div class="label">요약 초점</div><div class="seg" data-key="focus" role="group" aria-label="요약 초점"></div></div>
     <div class="row"><div class="label">상세 분량</div><div class="seg" data-key="detail_lines" role="group" aria-label="상세 분량"></div>
@@ -70,6 +65,14 @@ html:has(:focus-visible){scroll-padding:90px 0 100px}
     <label class="tog"><span>링크 제목</span><input type="checkbox" data-media="link"></label>
     <div class="help" id="excluded" style="padding-bottom:10px"></div>
   </section>
+  <section id="talk" hidden>
+    <h2>대화 봇</h2>
+    <div class="row"><div class="label">성격</div><div class="seg" data-key="talk_persona" role="group" aria-label="성격"></div></div>
+    <div class="row"><div class="label">답 길이</div><div class="seg" data-key="talk_length" role="group" aria-label="답 길이"></div></div>
+    <div class="row"><div class="label">의견</div><div class="seg" data-key="talk_view" role="group" aria-label="의견"></div></div>
+    <div class="row"><div class="label">끼어들기</div><div class="seg" data-key="talk_join" role="group" aria-label="끼어들기"></div></div>
+    <div class="help" style="padding-bottom:10px">대화 봇도 위의 읽기 설정을 따릅니다. 사진을 끄면 영상을, 음성을 끄면 오디오도 읽지 않습니다. 대화 봇이 나를 기억하지 않게 하려면 단톡방에서 /forget 을 쳐 주세요.</div>
+  </section>
 </div>
 <button id="save" hidden disabled>저장</button>
 
@@ -79,8 +82,11 @@ const OPTIONS = {
   vocab: [["original", "원문 그대로"], ["easy", "쉬운 말"]],
   focus: [["auto", "자동"], ["chat", "수다"], ["study", "스터디·정보"], ["work", "업무"]],
   detail_lines: [[0, "한 줄만"], [3, "3줄"], [5, "5줄"], [7, "7줄"]],
-  talk: [["off", "끔"], ["call", "부를 때만"], ["join", "가끔 끼어들기"]],
   default_range: [["50", "50개"], ["100", "100개"], ["200", "200개"], ["since_last", "지난 요약 이후"]],
+  talk_persona: [],  // 서버가 talker.py에 적힌 페르소나를 보내 줌
+  talk_length: [["one", "한 문장"], ["short", "두세 문장"], ["detail", "자세히"]],
+  talk_view: [["side", "한쪽 편을 듦"], ["both", "양쪽을 말함"]],
+  talk_join: [["call", "부를 때만"], ["quiet", "조용하게"], ["often", "자주"]],
 };
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand(); }
@@ -89,6 +95,7 @@ const token = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || new 
 const $ = (s) => document.querySelector(s);
 let state = null, draft = null;
 
+const SAVED = () => "저장했습니다. 다음 요약" + (state.talk_on ? "과 대답" : "") + "부터 반영됩니다.";
 function msg(text) { $("#msg").textContent = text || ""; }
 function pick() {  // 무엇이든 새로 고르면 지난 안내를 지움. 두 줄 안내였어도 아래가 올라오지 않게 높이는 남김
   const m = $("#msg"); m.style.minHeight = m.offsetHeight + "px";
@@ -97,7 +104,8 @@ function pick() {  // 무엇이든 새로 고르면 지난 안내를 지움. 두
 const same = (a, b) => JSON.stringify(editable(a)) === JSON.stringify(editable(b));
 function editable(s) {
   return { tone: s.tone, vocab: s.vocab, focus: s.focus, detail_lines: s.detail_lines,
-           expanded: s.expanded, default_range: s.default_range, talk: s.talk, media: s.media };
+           expanded: s.expanded, default_range: s.default_range, media: s.media,
+           talk_persona: s.talk_persona, talk_length: s.talk_length, talk_view: s.talk_view, talk_join: s.talk_join };
 }
 async function api(method, body) {
   // 페이지 주소(…/Prod/settings, 끝 슬래시 있어도)에서 API 주소를 만듦
@@ -121,6 +129,7 @@ function render() {
   $("#mine").hidden = false;
   $("#admin").hidden = false;
   $("#admin").classList.toggle("ro", !state.is_admin);
+  $("#talk").hidden = !state.talk_on;
   $("#optout").checked = state.me.opted_out;
   document.querySelectorAll(".seg").forEach((el) => {
     const key = el.dataset.key;
@@ -148,7 +157,7 @@ function render() {
   $("#save").disabled = same(draft, state.settings);
   tg.isClosingConfirmationEnabled = !$("#save").disabled;  // 저장하지 않고 닫으려 하면 텔레그램이 되물음
 }
-function load(data) { state = data; OPTIONS.tone = data.tones; draft = JSON.parse(JSON.stringify(data.settings)); render(); }
+function load(data) { state = data; OPTIONS.tone = data.tones; OPTIONS.talk_persona = data.talkers; draft = JSON.parse(JSON.stringify(data.settings)); render(); }
 async function init(note) {
   if (!initData) { msg("텔레그램 안에서 열어 주세요. 단톡방에서 /settings 를 치면 링크가 옵니다."); return; }
   try { load(await api("GET")); msg(note); } catch (e) { msg(e.message); }
@@ -158,13 +167,13 @@ $("#save").onclick = async () => {
   msg("저장하는 중…");
   try {
     load(await api("POST", { action: "save", settings: editable(draft), version: state.settings.version }));
-    msg("저장했습니다. 다음 요약부터 반영됩니다.");
+    msg(SAVED());
   } catch (e) {
     msg(e.message);
     if (e.status === 409) {
       const mine = draft;
       await init("그사이 설정이 바뀌어 새로 불러왔습니다. 저장되지 않은 것은 다시 골라 주세요.");
-      if (same(mine, state.settings)) msg("저장했습니다. 다음 요약부터 반영됩니다.");  // 앞서 저장됐는데 응답만 끊긴 것
+      if (same(mine, state.settings)) msg(SAVED());  // 앞서 저장됐는데 응답만 끊긴 것
     }
     render();
   }
