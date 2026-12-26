@@ -70,7 +70,7 @@ html:has(:focus-visible){scroll-padding:90px 0 100px}
 
 <script>
 const OPTIONS = {
-  tone: [["bullet", "개조식"], ["polite", "짧은 존댓말"], ["casual", "반말"]],
+  tone: [],  // 서버가 personas.py에 적힌 말투를 보내 줌
   vocab: [["original", "원문 그대로"], ["easy", "쉬운 말"]],
   focus: [["auto", "자동"], ["chat", "수다"], ["study", "스터디·정보"], ["work", "업무"]],
   detail_lines: [[0, "한 줄만"], [3, "3줄"], [5, "5줄"], [7, "7줄"]],
@@ -142,7 +142,7 @@ function render() {
   $("#save").disabled = same(draft, state.settings);
   tg.isClosingConfirmationEnabled = !$("#save").disabled;  // 저장하지 않고 닫으려 하면 텔레그램이 되물음
 }
-function load(data) { state = data; draft = JSON.parse(JSON.stringify(data.settings)); render(); }
+function load(data) { state = data; OPTIONS.tone = data.tones; draft = JSON.parse(JSON.stringify(data.settings)); render(); }
 async function init(note) {
   if (!initData) { msg("텔레그램 안에서 열어 주세요. 단톡방에서 /settings 를 치면 링크가 옵니다."); return; }
   try { load(await api("GET")); msg(note); } catch (e) { msg(e.message); }

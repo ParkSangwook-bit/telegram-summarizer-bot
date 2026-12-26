@@ -953,8 +953,9 @@ def build_system_prompt(cfg):
         if cfg[key] != defaults[0]:
             lines.append(c.STYLE[key][cfg[key]])
     tone, n = cfg['tone'], cfg['detail_lines'] or c.DETAIL_LINES[0]
-    if tone in settings.ToneConfig.REMIND:
-        lines.append(settings.ToneConfig.REMIND[tone])
+    if settings.PERSONAS[tone]['remind']:
+        # 말투를 바꿔 끼워도 첫 줄만 지키고 상세는 ~함으로 돌아갈 때가 있어(새 대화 18번 중 6번) 끝에서 한 번 더 못 박음
+        lines.append("- Tone: " + settings.PERSONAS[tone]['remind'])
     if n != c.DETAIL_LINES[0]:
         # 숫자만 바꿔 끼우면 모델이 자주 넘겨서(24번 중 12번) 끝에서 한 번 더 못 박음
         lines.append(f"- Detail block: never more than {n} lines. Pick the {n} most important subjects and leave the rest out.")
@@ -963,11 +964,7 @@ def build_system_prompt(cfg):
         return base
     key = (tone, n, *lines)
     if key not in _prompt_cache:
-        t = settings.ToneConfig
-        text = base.replace(t.LINES, f"containing at most {n} lines")
-        if tone in t.SWAP:
-            for old, new in zip((t.RULE, t.GOOD, t.EXAMPLE), t.SWAP[tone]):
-                text = text.replace(old, new)
+        text = settings.PromptConfig.with_persona(tone).replace(settings.PromptConfig.LINES, f"containing at most {n} lines")
         if lines:
             style = "  <chat_style>\n    " + c.STYLE_HEADER + "\n    " + "\n    ".join(lines) + "\n  </chat_style>\n"
             end = text.rindex("</system_instruction>")
@@ -1601,6 +1598,7 @@ async def settings_api(event):
 
     cfg = get_chat_settings(chat_id, fresh=True)
     return json_response(200, {"chat_title": chat.title, "is_admin": is_admin, "settings": public_settings(cfg),
+                               "tones": [[key, p['label']] for key, p in settings.PERSONAS.items()],
                                "me": {"opted_out": int(user['id']) in cfg['excluded_ids']}, "deleted": deleted})
 
 def handle_settings_http(event):

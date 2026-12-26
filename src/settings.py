@@ -1,10 +1,11 @@
 import os
 from google.genai import types
+from personas import PERSONAS
 # =============================================
 # 쓸 곳이 없어서 잠깐 적음
 GITHUB_URL = "https://github.com/ParkSangwook-bit/telegram-summarizer-bot"
-LAST_UPDATE = "2026-12-24"
-BOT_VERSION = "v1.10.0"
+LAST_UPDATE = "2026-12-27"
+BOT_VERSION = "v1.11.0"
 # =============================================
 
 
@@ -57,7 +58,7 @@ class MediaConfig:
 
 class ChatConfig:
     # 방마다 설정 (설정 페이지=텔레그램 미니앱에서 각 방 관리자가 바꿈). 튜플의 첫 값이 기본값 = 지금 동작
-    TONE = ("bullet", "polite", "casual")          # 개조식 / 짧은 존댓말 / 반말
+    TONE = tuple(PERSONAS)                         # 말투는 personas.py에 적힌 순서대로 (맨 위가 기본값)
     VOCAB = ("original", "easy")                   # 원문 그대로 / 쉬운 말
     FOCUS = ("auto", "chat", "study", "work")      # 자동 / 수다 / 스터디·정보 / 업무
     DETAIL_LINES = (5, 0, 3, 7)                    # 접힌 상세 줄 수 (0 = 한 줄 결론만)
@@ -78,41 +79,6 @@ class ChatConfig:
             'study': "- Focus: this is a study or information group. Prefer shared materials and links, questions with their answers, and deadlines.",
             'work': "- Focus: this is a work or project group. Prefer decisions, to-dos with owner and deadline, and unresolved issues; name the owner of each to-do.",
         },
-    }
-
-class ToneConfig:
-    # 말투는 기본 지시문의 세 자리(쓰기 규칙, 좋은 보기, 예시)를 통째로 바꿔 끼움
-    # (끝에 한 줄 덧붙이던 방식은 예시가 개조식으로 남아 반말 방 요약의 절반이 반말이 아니었음, 12-23 실측 39/80)
-    RULE = "For Korean, use short noun-ending phrases (개조식: ~함, ~됨, ~예정), not full sentences."
-    GOOD = 'Write "토 18:30 신촌 확정", not "장소를 논의한 끝에".'
-    EXAMPLE = """<b>MT 11/2 가평</b> 확정, 로고는 <b>B안</b>으로 결정
-<blockquote expandable>• [10/02 19:10] <b>MT</b> 11/2 가평 1박, 회비 5만원
-• [10/03 21:40] <b>로고</b> B안 채택, 서진이 금요일까지 수정
-• [10/04 08:15] <b>발표 순서</b> 미정
-</blockquote>"""
-    SWAP = {
-        'polite': (
-            "For Korean, write short polite sentences ending in -요 or -습니다. No line may end in a bare noun or in -함, -음, -됨. Keep lines short by dropping words, not facts.",
-            'Write "토 18:30 신촌에서 만나기로 했어요", not "장소를 논의한 끝에".',
-            """<b>MT는 11/2 가평</b>으로 정했고, 로고는 <b>B안</b>으로 가요
-<blockquote expandable>• [10/02 19:10] <b>MT</b> 11/2 가평 1박이고 회비는 5만원이에요
-• [10/03 21:40] <b>로고</b> B안으로 정했고 서진이 금요일까지 고쳐요
-• [10/04 08:15] <b>발표 순서</b> 아직 못 정했어요
-</blockquote>"""),
-        'casual': (
-            "For Korean, write short casual banmal sentences ending in -어, -야, -지 or -했어, like a friend catching you up. No line may end in a bare noun or in -함, -음, -됨. No insults, no slang the chat did not use.",
-            'Write "토 18:30 신촌에서 보기로 했어", not "장소를 논의한 끝에".',
-            """<b>MT는 11/2 가평</b>으로 정했고, 로고는 <b>B안</b>으로 가기로 했어
-<blockquote expandable>• [10/02 19:10] <b>MT</b> 11/2 가평 1박이고 회비는 5만원이야
-• [10/03 21:40] <b>로고</b> B안으로 정했고 서진이 금요일까지 고쳐 온대
-• [10/04 08:15] <b>발표 순서</b> 아직 못 정했어
-</blockquote>"""),
-    }
-    LINES = "containing at most 5 lines"
-    # 바꿔 끼워도 첫 줄만 지키고 상세는 ~함으로 돌아갈 때가 있어(새 대화 18번 중 6번) 끝에서 한 번 더 못 박음
-    REMIND = {
-        'polite': "- Tone: the text after every <b>subject</b> label is a polite sentence too. '회비 걷음', '금요일에 보기로 함' are wrong; write '회비를 걷었어요', '금요일에 보기로 했어요'.",
-        'casual': "- Tone: the text after every <b>subject</b> label is a banmal sentence too. '회비 걷음', '금요일에 보기로 함' are wrong; write '회비 걷었어', '금요일에 보기로 했어'.",
     }
 
 class DetailConfig:
@@ -141,7 +107,10 @@ class VideoConfig:
     PROMPT = "이 영상이 무엇에 관한 것인지 한국어 두 문장, 합쳐 120자 이내로 요약하라. 영상에서 보이고 들리는 것만 근거로 하라."
 
 class PromptConfig:
-    SYSTEM_TEMPLATE = """
+    # [[RULE]] [[SHORT]] [[EXAMPLE]] 자리는 personas.py의 말투로 채움
+    # (끝에 한 줄 덧붙이던 방식은 예시가 개조식으로 남아 반말 방 요약의 절반이 반말이 아니었음, 12-23 실측 39/80)
+    LINES = "containing at most 5 lines"
+    TEMPLATE = """
 <system_instruction>
   <role>
     You write a catch-up digest of a Telegram group chat for a member who missed it.
@@ -172,9 +141,9 @@ class PromptConfig:
   </what_to_tell>
 
   <writing>
-    - Use the dominant language of the logs. For Korean, use short noun-ending phrases (개조식: ~함, ~됨, ~예정), not full sentences.
+    - Use the dominant language of the logs. For Korean, [[RULE]]
     - Merge everything about one subject into one line, however long it was discussed. Keep only the final state: if a plan changed, give the final plan.
-    - Lead with the outcome, not the process. Write "토 18:30 신촌 확정", not "장소를 논의한 끝에".
+    - Lead with the outcome, not the process. Write "[[SHORT]]", not "장소를 논의한 끝에".
     - Keep names and terms exactly as written in the chat. Do not expand abbreviations or map nicknames to other names.
     - Name people only when it matters who did it.
     - No timestamps or date headers in the text, except the [MM/DD HH:MM] tag that starts each detail line. The system adds a header line.
@@ -191,12 +160,15 @@ class PromptConfig:
     The time is when that subject first came up in the logs (from <d> and t). The system sorts the lines by it and then removes it.
     Choose the lines by importance, then order them by that time: oldest first, newest last.
     <example>
-<b>MT 11/2 가평</b> 확정, 로고는 <b>B안</b>으로 결정
-<blockquote expandable>• [10/02 19:10] <b>MT</b> 11/2 가평 1박, 회비 5만원
-• [10/03 21:40] <b>로고</b> B안 채택, 서진이 금요일까지 수정
-• [10/04 08:15] <b>발표 순서</b> 미정
-</blockquote>
+[[EXAMPLE]]
     </example>
   </format>
 </system_instruction>
 """
+
+    @classmethod
+    def with_persona(cls, key):
+        p = PERSONAS[key]
+        return cls.TEMPLATE.replace("[[RULE]]", p['rule']).replace("[[SHORT]]", p['short']).replace("[[EXAMPLE]]", p['example'])
+
+PromptConfig.SYSTEM_TEMPLATE = PromptConfig.with_persona(ChatConfig.TONE[0])

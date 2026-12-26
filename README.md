@@ -1,4 +1,4 @@
-# Telegram Chat Summarizer Bot (v1.10.0)
+# Telegram Chat Summarizer Bot (v1.11.0)
 
 ![Python](https://img.shields.io/badge/Python-3.13-blue?logo=python&logoColor=white)  ![AWS](https://img.shields.io/badge/AWS-Lambda%20%7C%20DynamoDB-orange?logo=amazon-aws&logoColor=white)  ![Gemini](https://img.shields.io/badge/AI-Google%20Gemini-8E75B2?logo=googlegemini&logoColor=white)  ![License](https://img.shields.io/badge/License-MIT-green)
 
@@ -164,6 +164,15 @@ python -c "import hmac,hashlib;print('https://t.me/[BOT_NAME]?start='+hmac.new(b
 
 ***
 
+## 🎭 말투(페르소나) 추가
+말투는 `src/personas.py` 한 파일에 모여 있습니다. 한 묶음을 더하면 설정 페이지의 단추까지 생깁니다. 쓰는 법은 [PERSONA_GUIDE.md](PERSONA_GUIDE.md)에 있으며, 그대로 다른 AI에게 붙여 넣어도 됩니다. 추가한 뒤에는 확인하고 배포합니다.
+
+```shell
+python src/personas.py
+```
+
+***
+
 ## 📅 로드맵 (Roadmap)
 - [x] v1.0: 기본 요약 기능 및 DB 연동 완료
 - [x] v1.1.0: 마이너 리팩토링(저장과 요약에서의 중복 방지 로직 추가, ai 프롬프트 방식 개선)
@@ -180,3 +189,4 @@ python -c "import hmac,hashlib;print('https://t.me/[BOT_NAME]?start='+hmac.new(b
 - [x] v1.8.0: 답장 /sum(그 지점부터 요약 · 링크/사진/음성 상세), 보낸 사람 번호 저장
 - [x] v1.9.0: 방별 설정 페이지(텔레그램 미니앱, 관리자만), 내 메시지 제외(/optout·/optin)
 - [x] v1.10.0: 요약 모델을 Gemini 3.8 Flash로(사진·영상은 그대로), 말투 설정이 지켜지게 수정, 전달한 글의 원래 쓴 사람과 답장한 글을 모델에 알림, 제외한 사람의 글은 전달하거나 답장으로 불러도 읽지 않음, 실패를 우리말로 알리고 기록, 크레딧이 떨어지거나 요약이 실패하면 봇 주인의 1:1 방으로 알림, 설정 화면 안내 수정
+- [x] v1.11.0: 말투를 `personas.py` 한 파일로 모으고 설정 페이지 단추를 거기서 만듦, 쓰는 법(PERSONA_GUIDE.md)과 확인 도구, 메스가키 말투 추가
