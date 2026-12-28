@@ -8,7 +8,9 @@
 - 고치면 앞의 내용은 옛 기록으로 옮긴다. 그래서 지금 값은 늘 하나이고, 전에 무엇이었는지도 안다.
 - 더 나중에 한 말로 이미 고쳤으면 앞선 말로 되돌리지 않는다.
 
-줄의 이름(정렬 키): now#주인#번호 = 지금 값, old#주인#번호#판 = 옛 기록, gone#주인 = 잊어 달라고 한 때
+방 일기: 새벽마다 그날 있었던 일을 세 줄까지 적는다. 줄마다 근거가 된 글과 나온 사람을 함께 적어, 그 사람이 잊어 달라고 하면 그 줄을 지운다.
+
+줄의 이름(정렬 키): now#주인#번호 = 지금 값, old#주인#번호#판 = 옛 기록, gone#주인 = 잊어 달라고 한 때, day#날짜#번호 = 일기 한 줄
 """
 import html
 import json
@@ -72,12 +74,28 @@ def about(chat_id, history, excluded=()):
     names = {str(m['user_id']): m['user_name'] for m in history if m.get('user_id') is not None and not m.get('bot')}
     return as_xml([r for r in live(chat_id) if r['owner_id'] == ROOM or (r['owner_id'] in names and int(r['owner_id']) not in excluded)], names)
 
-def search(chat_id, words="", old=False, excluded=()):
-    """ 낱말이나 이름으로 찾음. old면 옛 기록까지 """
+def diary(chat_id, since="", until="9", excluded=()):
+    """ 방 일기 (오래된 날부터). since와 until은 YYYY-MM-DD """
+    return [r for r in rows(chat_id, "day#") if since <= r['day'] <= until and not {int(p) for p in r['people']} & set(excluded)]
+
+def recent_diary(chat_id):
+    return (datetime.now(KST) - timedelta(days=MemoryConfig.DIARY_SHOWN)).date().isoformat()
+
+def diary_xml(chat_id, excluded=()):
+    """ 모델에게 늘 보일 요즘 일기 """
+    lines = [f'<e id="{r["line_id"]}" day="{r["day"]}">{html.escape(r["text"])}</e>\n' for r in diary(chat_id, recent_diary(chat_id), excluded=excluded)]
+    return "<diary>\n" + "".join(lines) + "</diary>" if lines else ""
+
+def search(chat_id, words="", old=False, excluded=(), since="", until=""):
+    """ 낱말이나 이름으로 찾음. old면 옛 기록까지. 날짜를 주면 그 사이의 일기만 """
     keys = [w for w in same(words).lower().split() if w]
     hit = lambda r: (r['owner_id'] == ROOM or int(r['owner_id']) not in excluded) and (not keys or any(k in f"{r.get('owner_name', '')} {r['fact']}".lower() for k in keys))
     show = lambda r: {'id': r['fact_id'], 'about': "the room" if r['owner_id'] == ROOM else r.get('owner_name'), 'fact': r['fact'], 'said_on': r['said_at'][:10]}
-    result = {'current': [show(r) for r in live(chat_id) if hit(r)][-MemoryConfig.SEARCH_LIMIT:]}
+    days = [{'id': r['line_id'], 'day': r['day'], 'what': r['text']} for r in diary(chat_id, since or "", until or "9", excluded)
+            if not keys or any(k in r['text'].lower() for k in keys)][-MemoryConfig.DIARY_FOUND:]
+    if since or until:
+        return {'diary': days}
+    result = {'current': [show(r) for r in live(chat_id) if hit(r)][-MemoryConfig.SEARCH_LIMIT:], 'diary': days}
     if old:
         result['no_longer_true'] = [{**show(r), 'until': r['ended_at'][:10]} for r in past(chat_id) if hit(r)][-MemoryConfig.SEARCH_LIMIT:]
     return result
@@ -137,6 +155,8 @@ def apply(chat_id, change, messages, blocked=(), speaker=None):
         return no("empty_text")
     if not speaker and text and re.search(MemoryConfig.CONTACT, text):  # 연락처는 저절로 적지 않음
         return no("contact_details")
+    if re.fullmatch(r"\d{4}-\d\d-\d\d-\d", str(change.get('id'))):
+        return forget_diary_line(chat_id, change['id'], who) if action == 'forget' else no("diary_lines_can_only_be_erased")
     if action == 'add':
         return add(chat_id, ROOM if change.get('scope') == ROOM else str(who), source, who, text, when)
 
@@ -223,7 +243,18 @@ def erase_person(chat_id, user_id):
     remember_forgetting(chat_id, user_id)
     count = delete_rows(chat_id, f"now#{user_id}#")
     delete_rows(chat_id, f"old#{user_id}#")
+    for r in rows(chat_id, "day#"):
+        if str(user_id) in r.get('people', ()):
+            app.table.delete_item(Key={'chat_id': part(chat_id), 'timestamp': r['timestamp']})
     return count
+
+def forget_diary_line(chat_id, line_id, who):
+    """ 일기 한 줄 지우기. 그 줄에 나온 사람만 """
+    row = next((r for r in rows(chat_id, "day#") if r['line_id'] == line_id), None)
+    if not row or str(who) not in row['people']:
+        return {'saved': False, 'why': "only_someone_in_that_line_can_erase_it" if row else "no_such_id"}
+    app.table.delete_item(Key={'chat_id': part(chat_id), 'timestamp': row['timestamp']})
+    return {'saved': True, 'forgot': row['text']}
 
 def erase_room(chat_id):
     """ 봇이 방에서 나갔을 때: 방의 기억을 모두 지움 """
@@ -234,16 +265,16 @@ def move_room(old_id, new_id):
     """ 그룹이 슈퍼그룹으로 바뀌면 방 번호가 달라짐 -> 기억을 새 번호로 옮김 """
     for r in rows(old_id, ""):
         app.table.put_item(Item={**r, 'chat_id': part(new_id)})
-    enter_room(new_id)
+    enter_room(new_id, (room(old_id) or {}).get('diary_from'))
     erase_room(old_id)
 
 # ===============================================================
 # 대화를 읽고 저절로 적기
 # ===============================================================
 
-def enter_room(chat_id):
-    """ 봇이 방에 들어온 때를 적음. 그전의 글은 기억에 쓰지 않음 """
-    put({'chat_id': ROOMS_PARTITION, 'timestamp': str(chat_id), 'message_id': 0, 'read_until': now(), 'unread': 0}, Attr('chat_id').not_exists())
+def enter_room(chat_id, diary_from=None):
+    """ 봇이 방에 들어온 때를 적음. 그전의 글은 기억에 쓰지 않음. 일기는 약관을 알린 때(diary_from)부터만 적음 """
+    put({'chat_id': ROOMS_PARTITION, 'timestamp': str(chat_id), 'message_id': 0, 'read_until': now(), 'unread': 0, **({'diary_from': diary_from} if diary_from else {})}, Attr('chat_id').not_exists())
 
 def room(chat_id):
     return app.table.get_item(Key={'chat_id': ROOMS_PARTITION, 'timestamp': str(chat_id)}, ConsistentRead=True).get('Item')
@@ -274,6 +305,39 @@ CHANGES = types.Schema(type='ARRAY', items=types.Schema(type='OBJECT', required=
     'quote': types.Schema(type='STRING', description="Words copied exactly from that message"),
 }))
 
+def ask_json(where, system, content, schema):
+    """ 정해진 모양의 목록으로 답을 받음. 읽을 수 없는 답이면 빈 목록 """
+    response = app.client.models.generate_content(
+        model=MemoryConfig.MODEL_NAME,
+        contents=[content],
+        config=types.GenerateContentConfig(
+            system_instruction=system,
+            thinking_config=types.ThinkingConfig(thinking_level=AIConfig.THINKING_LEVEL),
+            safety_settings=AIConfig.SAFETY_SETTINGS,
+            http_options=types.HttpOptions(timeout=MemoryConfig.TIMEOUT_MS),
+            response_mime_type="application/json",
+            response_schema=schema,
+        ),
+    )
+    app.log_model_verdict(where, response)
+    try:
+        return [c for c in json.loads(response.text or "[]") if isinstance(c, dict)]
+    except ValueError:
+        print(f"Memory: unreadable {where} answer, skipped")
+        return []
+
+def update_room(chat_id, **values):
+    """ 방의 상태를 고침. 그사이 봇이 방에서 나갔으면 방금 적은 것까지 지우고 False """
+    try:
+        app.table.update_item(Key={'chat_id': ROOMS_PARTITION, 'timestamp': str(chat_id)}, UpdateExpression='SET ' + ', '.join(f'{k} = :{k}' for k in values),
+                              ExpressionAttributeValues={f':{k}': v for k, v in values.items()}, ConditionExpression='attribute_exists(chat_id)')
+        return True
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            raise
+        erase_room(chat_id)
+        return False
+
 def learn(chat_id, cfg):
     """ 지난번 뒤로 올라온 글을 읽고 기억을 고침. 모델이 실패하면 예외가 나고, 읽은 자리는 그대로라 다음에 다시 읽음 """
     state = room(chat_id)
@@ -288,37 +352,67 @@ def learn(chat_id, cfg):
         before, fresh = history[max(0, start - MemoryConfig.CONTEXT):start], history[start:start + MemoryConfig.CHUNK]
         if any(words_of(m) for m in fresh):
             shown = app.attach_media_text(before + fresh, cfg['media'])
-            response = app.client.models.generate_content(
-                model=MemoryConfig.MODEL_NAME,
-                contents=[f"{about(chat_id, before + fresh, blocked)}\n\n{app.format_messages_to_xml(shown, number=lambda m: not m.get('bot'))}\n\n"
-                          f"<read_from n=\"{fresh[0]['message_id']}\"/>"],
-                config=types.GenerateContentConfig(
-                    system_instruction=MemoryConfig.LEARN,
-                    thinking_config=types.ThinkingConfig(thinking_level=AIConfig.THINKING_LEVEL),
-                    safety_settings=AIConfig.SAFETY_SETTINGS,
-                    http_options=types.HttpOptions(timeout=MemoryConfig.TIMEOUT_MS),
-                    response_mime_type="application/json",
-                    response_schema=CHANGES,
-                ),
-            )
-            app.log_model_verdict("memory", response)
-            try:
-                changes = [c for c in json.loads(response.text or "[]") if isinstance(c, dict)]
-            except ValueError:
-                print("Memory: unreadable answer, skipped")
-                changes = []
+            changes = ask_json("memory", MemoryConfig.LEARN, f"{about(chat_id, before + fresh, blocked)}\n\n{app.format_messages_to_xml(shown, number=lambda m: not m.get('bot'))}\n\n"
+                                                             f"<read_from n=\"{fresh[0]['message_id']}\"/>", CHANGES)
             order = {str(m['message_id']): i for i, m in enumerate(fresh)}
             changes.sort(key=lambda c: order.get(str(c.get('source')), -1))  # 말한 차례대로 -> 마지막에 한 말이 남음
             results = [apply(chat_id, c, fresh, blocked) for c in changes]
             saved += sum(r['saved'] for r in results)
             print(f"Memory: read={len(fresh)} proposed={len(results)} saved={sum(r['saved'] for r in results)} refused={sorted(r['why'] for r in results if not r['saved'])}")
-        until = said(fresh[-1])
-        try:
-            app.table.update_item(Key={'chat_id': ROOMS_PARTITION, 'timestamp': str(chat_id)}, UpdateExpression='SET read_until = :until',
-                                  ExpressionAttributeValues={':until': until}, ConditionExpression='attribute_exists(chat_id)')
-        except ClientError as e:
-            if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
-                raise
-            erase_room(chat_id)  # 읽는 사이에 봇이 방에서 나갔음 -> 방금 적은 것까지 지움
+        if not update_room(chat_id, read_until=said(fresh[-1])):
             return 0
     return saved
+
+# ===============================================================
+# 방 일기
+# ===============================================================
+
+DAY = types.Schema(type='ARRAY', items=types.Schema(type='OBJECT', required=['text', 'sources'], properties={
+    'text': types.Schema(type='STRING'),
+    'sources': types.Schema(type='ARRAY', items=types.Schema(type='INTEGER'), description="n of the messages it rests on, one to five"),
+}))
+
+def write_diary(chat_id, cfg):
+    """ 지난번 뒤로 끝난 날(새벽 5시에서 다음 새벽 5시)마다 있었던 일을 적음. 모델이 실패하면 예외가 나고 그날은 다음에 다시 적음 """
+    state, saved = room(chat_id), 0
+    if not state or not state.get('diary_from'):  # 일기를 적는다고 아직 알리지 않은 방
+        return 0
+    morning = lambda t: (t - timedelta(hours=5)).replace(hour=5, minute=0, second=0, microsecond=0)
+    end = morning(datetime.now(KST))
+    start = max(datetime.fromisoformat(state['diary_from']), end - timedelta(days=6))
+    if start >= end:
+        return 0
+    everyone = app.get_clean_chat_history(chat_id, MemoryConfig.DIARY_LIMIT, since=start.isoformat(), with_bots=True)
+    while start < end:
+        stop = morning(start) + timedelta(days=1)
+        saved += write_day(chat_id, cfg, morning(start).date().isoformat(), [m for m in everyone if start.isoformat() <= m['timestamp'] < stop.isoformat()])
+        if not update_room(chat_id, diary_from=stop.isoformat()):
+            return 0
+        start = stop
+    return saved
+
+def write_day(chat_id, cfg, day, messages):
+    blocked, began = cfg['excluded_ids'] | cfg['no_memory_ids'], now()
+    person = lambda m: str(m['user_id']) if m.get('user_id') and not m.get('bot') else None
+    gone = {p: forgotten_at(chat_id, p) for p in {person(m) for m in messages} - {None}}
+    hidden = {m['user_name'] for m in messages if m.get('user_id') and int(m['user_id']) in blocked}  # 적지 말라고 한 사람은 남의 말에 나와도 적지 않음
+    shown = [m for m in messages if m.get('bot') != 'summary' and not app.wrote(m, blocked) and m['timestamp'] > gone.get(person(m), "")]
+    by_id = {int(m['message_id']): m for m in shown if person(m)}
+    if len(by_id) < MemoryConfig.DIARY_MIN:
+        return 0
+    names, kept, why = {m['user_name']: person(m) for m in by_id.values()}, [], []
+    for line in ask_json("diary", MemoryConfig.DIARY, app.format_messages_to_xml(app.attach_media_text(shown, cfg['media']), number=lambda m: bool(person(m))), DAY):
+        text = app.clip(same(line.get('text')), MemoryConfig.FACT_LENGTH)
+        sources = sorted({int(n) for n in line.get('sources') or [] if int(n) in by_id})[:5]
+        if not text or not sources or re.search(MemoryConfig.CONTACT, text) or any(name in text for name in hidden):
+            why.append("empty" if not text else "no_source" if not sources else "not_allowed")
+            continue
+        people = {person(by_id[n]) for n in sources} | {p for name, p in names.items() if name in text}
+        kept.append({'text': text, 'sources': sources, 'people': sorted(people)})
+    for i, line in enumerate(kept[:MemoryConfig.DIARY_LINES], 1):
+        key = f"day#{day}#{i}"
+        app.table.put_item(Item={'chat_id': part(chat_id), 'timestamp': key, 'message_id': 0, 'line_id': f"{day}-{i}", 'day': day, **line})
+        if any(forgotten_at(chat_id, p) >= began for p in line['people']):  # 적는 사이에 잊어 달라고 했으면 거둠
+            app.table.delete_item(Key={'chat_id': part(chat_id), 'timestamp': key})
+    print(f"Diary: read={len(by_id)} saved={len(kept[:MemoryConfig.DIARY_LINES])} refused={why}")
+    return len(kept[:MemoryConfig.DIARY_LINES])

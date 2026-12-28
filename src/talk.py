@@ -108,7 +108,7 @@ async def handle_member_change(bot, change):
         await bot.send_message(chat_id=chat.id, text="이 봇은 봇 주인만 방에 넣을 수 있습니다. 방에서 나가겠습니다.")
         await bot.leave_chat(chat_id=chat.id)
         return
-    memory.enter_room(chat.id)
+    memory.enter_room(chat.id, memory.now())
     me = await who_am_i(bot)
     await bot.send_message(chat_id=chat.id, text=TalkConfig.NOTICE.format(name=html.escape(me.first_name), username=me.username), parse_mode='HTML')
 
@@ -170,12 +170,13 @@ async def handle_command(bot, message):
     chat_id, user_id, buttons = message.chat.id, message.from_user.id, None
     if word == "/memory":
         facts = memory.live(chat_id, memory.ROOM)
-        text = "📒 이 방 모두의 일로 기억하는 것\n\n" + (cut_lines([f"• {r['fact']}" for r in facts]) or "아직 없습니다.") + "\n\n나에 대한 기억은 아래 단추를 누르면 1:1 방에서 나만 볼 수 있습니다."
+        days = [f"• {int(r['day'][5:7])}월 {int(r['day'][8:])}일: {r['text']}" for r in memory.diary(chat_id, memory.recent_diary(chat_id), excluded=app.get_chat_settings(chat_id)['excluded_ids'])]
+        text = "📒 이 방 모두의 일로 기억하는 것\n\n" + (cut_lines([f"• {r['fact']}" for r in facts], 2000) or "아직 없습니다.") + ("\n\n📖 요즘 방 일기\n\n" + cut_lines(days, 1600) if days else "") + "\n\n나에 대한 기억은 아래 단추를 누르면 1:1 방에서 나만 볼 수 있습니다."
         buttons = InlineKeyboardMarkup([[InlineKeyboardButton("내 기억 보기", url=f"https://t.me/{me.username}?start={app.make_chat_token(chat_id)}")]])
     elif word == "/forget":
         app.set_member_flag(chat_id, user_id, 'no_memory_ids', True)
         memory.erase_person(chat_id, user_id)
-        text = "✅ 이 방에서 나에 대한 기억을 모두 지웠습니다. 앞으로도 적지 않습니다. 다시 적게 하려면 /remember 를 쳐 주세요."
+        text = "✅ 이 방에서 나에 대한 기억과 내가 나온 일기를 모두 지웠습니다. 앞으로도 적지 않습니다. 다시 적게 하려면 /remember 를 쳐 주세요."
     else:
         memory.remember_forgetting(chat_id, user_id)  # 적지 말라고 한 동안의 글로는 적지 않음
         app.set_member_flag(chat_id, user_id, 'no_memory_ids', False)
@@ -328,9 +329,10 @@ TOOLS = [types.Tool(function_declarations=[
     tool("remember", "Save something new in long-term memory. First check <memory>: if there is already a memory about the same subject, use change_memory.", ['scope', 'text', 'quote'],
          scope=SCOPE, text="One short plain Korean statement ending in -다, without the person's name, with absolute dates", quote=QUOTE),
     tool("change_memory", "Correct a memory about the caller or the room. The old value is kept as history. Call it even when unsure whose memory it is: the tool checks.", ['id', 'text', 'quote'], id="The id in <memory>", text="The whole new statement", quote=QUOTE),
-    tool("forget_memory", "Erase one memory and its history, when someone asks you to forget it.", ['id', 'quote'], id="The id in <memory>", quote=QUOTE),
-    tool("search_memory", "Search all long-term memory in this room. Use it for people not shown in <memory>, or with include_old for what used to be true.", ['words'],
-         words="Names or key words, separated by spaces. Empty for everything", include_old="Also search what is no longer true"),
+    tool("forget_memory", "Erase one memory and its history, or one diary line, when someone asks you to forget it.", ['id', 'quote'], id="The id in <memory> or <diary>", quote=QUOTE),
+    tool("search_memory", "Search all long-term memory in this room. Use it for people not shown in <memory>, with include_old for what used to be true, or with since and until for the room's diary of those days.", ['words'],
+         words="Names or key words, separated by spaces. Empty for everything", include_old="Also search what is no longer true",
+         since="First day of the diary to read, YYYY-MM-DD", until="Last day of the diary to read, YYYY-MM-DD"),
     tool("read_older_chat", "Read further back in the chat, up to seven days. Use it only when the answer needs something said before the first line of <logs>.", ['count'], count="How many recent messages, 10 to 500"),
     tool("ask_summary_bot", "Have the summary bot post a summary of the recent chat in the room. Use it only when someone wants a summary or asks what they missed.", ['say'],
          count="How many recent messages, 10 to 500", say="One short line in your voice saying you are getting the summary bot to do it"),
@@ -455,8 +457,8 @@ class Toolbox:
     def forget_memory(self, id, quote):
         return self.edit_memory(action='forget', id=id, quote=quote)
 
-    def search_memory(self, words="", include_old=False):
-        return memory.search(self.chat_id, words, include_old, self.cfg['excluded_ids'])
+    def search_memory(self, words="", include_old=False, since="", until=""):
+        return memory.search(self.chat_id, words, include_old, self.cfg['excluded_ids'], since, until)
 
     def read_older_chat(self, count):
         self.know(read_history(self.chat_id, bounded(count, 200), self.cfg))
@@ -567,6 +569,7 @@ def answer(event, cfg, me):
         parts.append(note)
     quoted = f"<quoted>{html.escape(event['quoted'])}</quoted>\n" if event.get('quoted') else ""
     known = memory.about(chat_id, history + [{'user_id': event['user_id'], 'user_name': event['user']}], cfg['excluded_ids'] | cfg['no_memory_ids'])
+    known += "\n" + memory.diary_xml(chat_id, cfg['excluded_ids'])
     parts.append(f"{known}\n\n{box.show(shown)}\n\n{clock()}\n{quoted}<called by=\"{html.escape(event['user'])}\">{html.escape(event['text'])}</called>\n{TalkConfig.CALL}")
     contents = [types.Content(role='user', parts=[types.Part(text=p) if isinstance(p, str) else p for p in parts])]
     say_so = lambda text: contents.append(types.Content(role='user', parts=[types.Part(text=text)]))
@@ -645,8 +648,20 @@ async def name_only():
     async with app.QuietBot(token=token()) as bot:
         return await who_am_i(bot)
 
+def handle_notice(event):
+    """ 작업 함수 진입점: 이미 들어가 있는 방에 바뀐 약관을 한 번 올리고, 그때부터 일기를 적게 함 """
+    chat_id, state = event['chat_id'], memory.room(event['chat_id'])
+    if not token() or not state or state.get('diary_from'):
+        return {'status': 'skipped'}
+    async def post():
+        async with app.QuietBot(token=token()) as bot:
+            await bot.send_message(chat_id=int(chat_id), text=TalkConfig.CHANGED, parse_mode='HTML')
+    app.run_with_retry(post, sending=True)
+    memory.update_room(chat_id, diary_from=memory.now())
+    return {'status': 'done'}
+
 def handle_memory(event):
-    """ 작업 함수 진입점: 새로 올라온 대화를 읽고 장기 기억을 고침. 방을 정해 주지 않으면(새벽 5시) 모든 방 """
+    """ 작업 함수 진입점: 새로 올라온 대화를 읽고 장기 기억을 고침. 방을 정해 주지 않으면(새벽 5시) 모든 방을 읽고 일기도 적음 """
     if not token():
         return {'status': 'off'}
     began, saved = time.monotonic(), 0
@@ -656,7 +671,10 @@ def handle_memory(event):
         if not mark(chat_id, "memory", 290, only_if_free=True):
             continue
         try:
-            saved += memory.learn(chat_id, app.get_chat_settings(chat_id, fresh=True))
+            cfg = app.get_chat_settings(chat_id, fresh=True)
+            saved += memory.learn(chat_id, cfg)
+            if not event.get('chat_id'):
+                saved += memory.write_diary(chat_id, cfg)
         except Exception as e:
             print(f"Memory Error: {type(e).__name__}: {e}")
             app.alert_if_no_credit(e)

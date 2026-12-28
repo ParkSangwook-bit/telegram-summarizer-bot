@@ -214,6 +214,9 @@ def media_worker_handler(event, context):
     if event.get('task') == 'memory':  # 대화 봇이 대화를 읽고 기억을 적을 차례
         import talk
         return talk.handle_memory(event)
+    if event.get('task') == 'notice':  # 대화 봇이 바뀐 약관을 방에 알릴 차례 (배포한 사람이 직접 부름)
+        import talk
+        return talk.handle_notice(event)
     if 'video_id' in event:
         return summarize_video(event['video_id'])
     return describe_media_file(event)
@@ -1390,7 +1393,7 @@ async def handle_about(update, context):
         "- 링크는 페이지 제목·설명을, 유튜브는 영상 요약까지 읽어 요약에 포함\n"
         "- 대화 자동 저장 및 7일 뒤 삭제 (텔레그램에서 지운 글도 봇은 알 수 없어 그때까지 남음)\n"
         "- 사진·짧은 음성·유튜브 링크는 올라올 때, 글은 요약할 때 구글 Gemini로 보냄 (구글은 악용을 살피려고 55일 보관)\n"
-        + ("- 대화 봇이 함께 있는 방에서는 대화 봇이 기억을 따로 남김. 7일이 지나도 지울 때까지 남음 (<code>/memory</code>로 보고 <code>/forget</code>으로 지움)\n" if os.environ.get("TALK_BOT_TOKEN") else "")
+        + ("- 대화 봇이 함께 있는 방에서는 대화 봇이 기억과 방 일기를 따로 남김. 7일이 지나도 지울 때까지 남음 (<code>/memory</code>로 보고 <code>/forget</code>으로 지움)\n" if os.environ.get("TALK_BOT_TOKEN") else "")
         + "\n"
         f"📅 <b>마지막 업데이트:</b> {settings.LAST_UPDATE}"
     )
