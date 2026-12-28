@@ -99,8 +99,7 @@ def save_message_to_db(chat_id, message_id, user_name, text, message_date, media
         else:
             timestamp = datetime.now(KST).isoformat()
 
-        # TTL: 7일
-        ttl_seconds = int(time.time()) + (7 * 24 * 60 * 60)
+        ttl_seconds = int(time.time()) + settings.KEEP_DAYS * 24 * 60 * 60
 
         item = {
             'chat_id': str(chat_id),
@@ -480,7 +479,7 @@ def get_clean_chat_history(chat_id, limit=100, since=None, with_bots=False):
             Limit=int(limit * 1.5),
             ConsistentRead=with_bots,  # 방금 온 글까지 보이게
         )
-        # from_bot은 v1.12.0에서 요약 봇이 직접 대화할 때 남긴 말 (7일 뒤 모두 사라짐)
+        # from_bot은 v1.12.0에서 요약 봇이 직접 대화할 때 남긴 말
         items = [i for i in response.get('Items', []) if not i.get('from_bot') and (with_bots or not i.get('bot'))]
         
         # 시간순 정렬 (과거 -> 현재): 수정본 덮어쓰기 위함
@@ -1391,9 +1390,9 @@ async def handle_about(update, context):
         "- <code>/optout</code>·<code>/optin</code>: 내 메시지를 이 방에서 저장·요약하지 않기 / 되돌리기 (방에 보이지 않게 하려면 <code>/settings</code> 화면에서)\n"
         "- 사진과 1분 안쪽 음성은 내용까지 읽고, 동영상·파일은 표식과 캡션으로 요약에 포함 (읽기는 방 설정에서 끌 수 있음)\n"
         "- 링크는 페이지 제목·설명을, 유튜브는 영상 요약까지 읽어 요약에 포함\n"
-        "- 대화 자동 저장 및 7일 뒤 삭제 (텔레그램에서 지운 글도 봇은 알 수 없어 그때까지 남음)\n"
+        f"- 대화 자동 저장 및 {settings.KEEP_DAYS}일 뒤 삭제 (텔레그램에서 지운 글도 봇은 알 수 없어 그때까지 남음)\n"
         "- 사진·짧은 음성·유튜브 링크는 올라올 때, 글은 요약할 때 구글 Gemini로 보냄 (구글은 악용을 살피려고 55일 보관)\n"
-        + ("- 대화 봇이 함께 있는 방에서는 대화 봇이 기억과 방 일기를 따로 남김. 7일이 지나도 지울 때까지 남음 (<code>/memory</code>로 보고 <code>/forget</code>으로 지움)\n" if os.environ.get("TALK_BOT_TOKEN") else "")
+        + (f"- 대화 봇이 함께 있는 방에서는 대화 봇이 기억과 방 일기를 따로 남김. {settings.KEEP_DAYS}일이 지나도 지울 때까지 남음 (<code>/memory</code>로 보고 <code>/forget</code>으로 지움)\n" if os.environ.get("TALK_BOT_TOKEN") else "")
         + "\n"
         f"📅 <b>마지막 업데이트:</b> {settings.LAST_UPDATE}"
     )

@@ -21,5 +21,5 @@ if ($LASTEXITCODE -eq 0) {
 $bot = aws cloudformation describe-stacks --region $Region --stack-name $Stack --query "Stacks[0].Outputs[?OutputKey=='SummarizerFunctionApi'].OutputValue" --output text
 $hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($token))
 $secret = [Convert]::ToHexString($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes("telegram-webhook-secret"))).ToLower()
-$set = Invoke-RestMethod "$api/setWebhook" -Method Post -Body @{ url = ($bot.Trim() -replace "/bot$", "/talk"); secret_token = $secret; drop_pending_updates = "true"; allowed_updates = '["message","my_chat_member","callback_query"]' }
+$set = Invoke-RestMethod "$api/setWebhook" -Method Post -Body @{ url = ($bot.Trim() -replace "/bot$", "/talk"); secret_token = $secret; drop_pending_updates = "true"; allowed_updates = '["message","my_chat_member","callback_query","poll"]' }
 if ($set.ok) { Write-Host "✅ 연결했습니다. 이제 요약 봇이 있는 방에 @$($me.username) 을 넣어 주세요." } else { Write-Host "❌ 텔레그램에 연결하지 못했습니다." }

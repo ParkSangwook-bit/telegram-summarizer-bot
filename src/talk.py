@@ -3,7 +3,7 @@
 페르소나는 talker.py, 장기 기억은 memory.py.
 
 요약 봇과는 이렇게 이어진다. (텔레그램에서 봇은 다른 봇의 글을 볼 수 없어, 둘 사이의 일은 모두 서버 안에서 함)
-- 대화 원문은 요약 봇이 저장하고(7일), 이 봇은 그것을 단기 기억으로 그대로 읽는다. 그래서 두 봇이 같은 방에 있어야 한다. 제외(/optout)도 함께 지킨다.
+- 대화 원문은 요약 봇이 저장하고(30일), 이 봇은 그것을 단기 기억으로 그대로 읽는다. 그래서 두 봇이 같은 방에 있어야 한다. 제외(/optout)도 함께 지킨다.
 - 이 봇이 한 말과 요약 봇이 올린 요약도 원문에 남긴다. 이 봇만 읽고, 요약에는 넣지 않는다.
 - 요약이 필요하면 이 봇이 요약 봇에게 시키고, 오래된 이야기가 필요하면 원문을 더 멀리까지 읽는다.
 """
@@ -19,14 +19,14 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlparse
 
 import telegram
-from boto3.dynamodb.conditions import Attr
+from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import ClientError
 from google.genai import types
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 import app
 import memory
-from settings import AIConfig, TalkConfig
+from settings import AIConfig, KEEP_DAYS, TalkConfig
 from talker import TALKERS
 
 KST = timezone(timedelta(hours=9))
@@ -183,6 +183,41 @@ async def handle_command(bot, message):
         text = "✅ 지금부터 나에 대한 것을 다시 기억합니다."
     await bot.send_message(chat_id=chat_id, text=text, reply_markup=buttons)
 
+# ===============================================================
+# 투표
+# ===============================================================
+
+def tally_line(tally):
+    """ 많이 받은 것부터 '짬뽕 3표, 짜장 1표' """
+    return ", ".join(f"{o['text']} {int(o['votes'])}표" for o in sorted(tally, key=lambda o: -int(o['votes'])))
+
+def set_poll(poll_id, condition=None, **values):
+    """ 투표 기록을 고침. 조건이 맞지 않으면(이미 닫힘, 기록 없음) False """
+    try:
+        app.table.update_item(Key={'chat_id': memory.POLLS_PARTITION, 'timestamp': str(poll_id)}, UpdateExpression='SET ' + ', '.join(f'{k} = :{k}' for k in values),
+                              ExpressionAttributeValues={f':{k}': v for k, v in values.items()}, ConditionExpression=Attr('is_open').eq(True) if condition is None else condition)
+        return True
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            raise
+        return False
+
+def as_tally(poll):
+    return [{'text': o.text, 'votes': o.voter_count} for o in poll.options]
+
+async def handle_poll(bot, poll):
+    """ 표가 바뀔 때마다 옴. 정한 시각이 되어 저절로 닫혔으면 결과를 방에 알림 (부탁받고 닫은 것은 답한 사람에게 이미 말함) """
+    if not set_poll(poll.id, tally=as_tally(poll), voters=poll.total_voter_count, is_open=not poll.is_closed) or not poll.is_closed:
+        return
+    row = app.table.get_item(Key={'chat_id': memory.POLLS_PARTITION, 'timestamp': str(poll.id)}).get('Item')
+    result = tally_line(row['tally']) if poll.total_voter_count else "아무도 고르지 않았습니다."
+    await bot.send_message(chat_id=int(row['room']), text=f"📊 투표가 끝났습니다. {result}", reply_parameters=telegram.ReplyParameters(message_id=int(row['poll_message']), allow_sending_without_reply=True))
+
+def polls_xml(chat_id):
+    """ 모델에게 보일 최근 투표 """
+    rows = memory.polls(chat_id)[-TalkConfig.POLLS:]
+    return "\n<polls>\n" + "".join(f'<poll n="{r["poll_message"]}" open="{"yes" if r["is_open"] else "no"}" made="{r["made_at"][:16]}" voters="{r["voters"]}">{html.escape(r["question"])}: {html.escape(tally_line(r["tally"]))}</poll>\n' for r in rows) + "</polls>" if rows else ""
+
 def file_info(message):
     """ 이 글에 붙은 사진·음성·영상·파일 (이 봇이 받은 파일 번호) """
     found = app.media_file(message) or app.other_file(message)
@@ -201,6 +236,9 @@ async def handle_update(event):
                 return
             if update.my_chat_member:
                 await handle_member_change(bot, update.my_chat_member)
+                return
+            if update.poll:
+                await handle_poll(bot, update.poll)
                 return
             if update.callback_query:
                 await handle_button(bot, update.callback_query)
@@ -315,9 +353,9 @@ def ask_model(where, model, system, contents, tools=None, seconds=None, **more):
 # ===============================================================
 
 def tool(name, description, required=(), **properties):
-    kinds = {'n': 'INTEGER', 'count': 'INTEGER', 'include_old': 'BOOLEAN'}
+    kinds = {'n': 'INTEGER', 'count': 'INTEGER', 'minutes': 'INTEGER', 'include_old': 'BOOLEAN', 'enough': 'BOOLEAN', 'multiple': 'BOOLEAN', 'secret': 'BOOLEAN', 'keep': 'BOOLEAN', 'options': 'ARRAY'}
     return types.FunctionDeclaration(name=name, description=description, parameters=types.Schema(type='OBJECT', required=list(required), properties={
-        key: types.Schema(type=kinds.get(key, 'STRING'), description=about if isinstance(about, str) else None, enum=None if isinstance(about, str) else list(about)) for key, about in properties.items()}))
+        key: types.Schema(type=kinds.get(key, 'STRING'), items=types.Schema(type='STRING') if kinds.get(key) == 'ARRAY' else None, description=about if isinstance(about, str) else None, enum=None if isinstance(about, str) else list(about)) for key, about in properties.items()}))
 
 QUOTE = "Words copied exactly from what the caller wrote, which show it"
 SCOPE = ('caller', 'room', 'other_person')  # 'me'로 두면 모델이 봇 자신으로 읽음
@@ -333,9 +371,17 @@ TOOLS = [types.Tool(function_declarations=[
     tool("search_memory", "Search all long-term memory in this room. Use it for people not shown in <memory>, with include_old for what used to be true, or with since and until for the room's diary of those days.", ['words'],
          words="Names or key words, separated by spaces. Empty for everything", include_old="Also search what is no longer true",
          since="First day of the diary to read, YYYY-MM-DD", until="Last day of the diary to read, YYYY-MM-DD"),
-    tool("read_older_chat", "Read further back in the chat, up to seven days. Use it only when the answer needs something said before the first line of <logs>.", ['count'], count="How many recent messages, 10 to 500"),
+    tool("read_older_chat", "Read further back in the chat, up to 30 days. Use it to catch up on what was being talked about before the first line of <logs>. To look for one message, use find_message.", ['count'], count="How many recent messages, 10 to 500"),
     tool("ask_summary_bot", "Have the summary bot post a summary of the recent chat in the room. Use it only when someone wants a summary or asks what they missed.", ['say'],
          count="How many recent messages, 10 to 500", say="One short line in your voice saying you are getting the summary bot to do it"),
+    tool("find_message", "Find earlier messages in this room from the last 30 days: what someone said, a link, a photo, a file. Returns the best matches with their n.", ['words'],
+         words="Key words separated by spaces. Add other likely spellings and related words. Empty if only kind, who or dates matter", kind=('any', 'link', 'photo', 'video', 'voice', 'file'),
+         who="Name of the person who wrote it, if they said so", since="First day, YYYY-MM-DD", until="Last day, YYYY-MM-DD"),
+    tool("point_to", "Post your answer as a reply to an earlier message, so that one tap takes people to it.", ['n'], n="The n of that message, from <logs>, find_message, <diary> or <polls>"),
+    tool("react", "Put one emoji on a message.", ['emoji'], emoji=TalkConfig.REACTIONS, n="The n of the message. Leave it out for the message that called you", enough="true if the emoji is all you want to say"),
+    tool("make_poll", "Post a Telegram poll in the room. Only when the caller asks for a poll or a vote.", ['question', 'options'], question="Short question in your voice", options="2 to 10 short options",
+         multiple="true if people may choose several", secret="true only if they ask for a secret vote", minutes="Close by itself after this many minutes, if they gave a deadline"),
+    tool("close_poll", "End a poll you posted and get the result.", ['n'], n="The n in <polls>", keep="true if the result decides something that matters after this week, such as a trip date"),
 ])]
 
 class Toolbox:
@@ -344,6 +390,7 @@ class Toolbox:
         self.event, self.cfg, self.chat_id, self.deadline = event, cfg, event['chat_id'], deadline
         self.saved, self.pages, self.queries = False, {}, []
         self.files, self.urls, self.history, self.memos_read = {}, set(), [], set()
+        self.point, self.silent, self.polled, self.ids = None, False, False, {int(event['message_id'])}
         self.know(history)
         self.files.update({f['n']: {**f, 'token': token()} for f in event.get('files') or []})  # 이 봇이 받은 파일 번호는 이 봇의 토큰으로만 받을 수 있음
         self.add_urls(event['text'], event.get('quoted'))
@@ -353,6 +400,7 @@ class Toolbox:
 
     def know(self, history):
         self.history = history
+        self.ids |= {int(m['message_id']) for m in history}
         for m in history:
             self.add_urls(m['message'])
             if m.get('file_id') and int(m['message_id']) not in self.files:
@@ -465,8 +513,56 @@ class Toolbox:
         return {'logs': self.show(in_character(self.history, self.cfg))}
 
     def show(self, history):
-        """ 모델에게 보일 대화. 파일이 있는 글에만 번호를 붙임 """
-        return app.format_messages_to_xml(app.attach_media_text(history, self.cfg['media']), number=lambda m: int(m['message_id']) in self.files)
+        """ 모델에게 보일 대화. 파일을 보거나 답장을 달 수 있게 번호를 붙임 """
+        return app.format_messages_to_xml(app.attach_media_text(history, self.cfg['media']), number=lambda m: True)
+
+    def find_message(self, words="", kind="any", who="", since="", until=""):
+        found = find_messages(self.chat_id, self.cfg, words, kind, who, since, until, skip=int(self.event['message_id']))
+        self.know(found)
+        return {'found': [{'n': int(m['message_id']), 'who': m['user_name'], 'when': m['timestamp'][:16].replace("T", " "), 'text': app.clip(m['message'], 200)} for m in found]}
+
+    def point_to(self, n):
+        n = int(n)
+        if n not in self.ids and not any(n in map(int, r['sources']) for r in memory.diary(self.chat_id, excluded=self.cfg['excluded_ids'])) and not any(n == r['poll_message'] for r in memory.polls(self.chat_id)):
+            return {'error': "no such message. Use find_message first"}
+        self.point = n
+        return {'ok': "your answer will be posted as a reply to that message"}
+
+    def react(self, emoji, n=None, enough=False):
+        n = int(n or self.event['message_id'])
+        if n not in self.ids or emoji not in TalkConfig.REACTIONS:
+            return {'error': "no such message or emoji"}
+        asyncio.run(put_reaction(self.chat_id, n, emoji, self.history))
+        self.silent = bool(enough)
+        return {'ok': True}
+
+    def make_poll(self, question, options, multiple=False, secret=False, minutes=None):
+        options = list(dict.fromkeys(app.clip(memory.same(o), 100) for o in options if memory.same(o)))[:10]
+        if len(options) < 2 or not memory.same(question):
+            return {'error': "a poll needs a question and at least two different options"}
+        if self.polled:
+            return {'error': "you already posted one"}
+        self.polled = True
+        sent = asyncio.run(send_poll(self.chat_id, app.clip(memory.same(question), 300), options, bool(multiple), not secret, max(1, min(int(minutes), 43200)) * 60 if minutes else None))
+        app.table.put_item(Item={'chat_id': memory.POLLS_PARTITION, 'timestamp': str(sent.poll.id), 'message_id': 0, 'room': str(self.chat_id), 'poll_message': sent.message_id, 'question': sent.poll.question,
+                                 'tally': as_tally(sent.poll), 'voters': 0, 'is_open': True, 'made_at': memory.now(), 'ttl': int(time.time()) + (KEEP_DAYS + 1) * 24 * 60 * 60})
+        return {'posted': True, 'note': "The room can see the poll. Say one short line, without repeating the options."}
+
+    def close_poll(self, n, keep=False):
+        row = next((r for r in memory.polls(self.chat_id) if int(r['poll_message']) == int(n)), None)
+        if not row or not set_poll(row['timestamp'], is_open=False):  # 먼저 닫힘으로 적어, 뒤따라오는 텔레그램의 알림이 결과를 또 올리지 않게 함
+            return {'error': "no open poll with that n", **({'result': tally_line(row['tally'])} if row else {})}
+        try:
+            poll = asyncio.run(stop_poll(self.chat_id, int(n)))
+        except Exception:
+            set_poll(row['timestamp'], Attr('is_open').eq(False), is_open=True)
+            raise
+        tally = as_tally(poll)
+        set_poll(row['timestamp'], Attr('is_open').eq(False), tally=tally, voters=poll.total_voter_count)
+        self.point, result = int(n), tally_line(tally)
+        if keep and poll.total_voter_count:
+            memory.add(self.chat_id, memory.ROOM, {'user_name': self.event['user'], 'message_id': int(n)}, int(self.event['user_id']), app.clip(f"투표 '{row['question']}' 결과는 {result}이다", 100), memory.now())
+        return {'closed': True, 'voters': poll.total_voter_count, 'result': result}
 
     def sources(self):
         """ 검색한 답에 붙일 출처와 검색어 링크 (HTML) """
@@ -516,6 +612,43 @@ async def say(chat_id, text, extra="", reply_to=None):
             chat_id=chat_id, text=html.escape(text, quote=False) + extra, parse_mode='HTML', disable_web_page_preview=True,
             reply_parameters=telegram.ReplyParameters(message_id=reply_to, allow_sending_without_reply=True) if reply_to else None)
 
+async def put_reaction(chat_id, n, emoji, history):
+    """ 글에 이모지를 달고, 저장된 글에 표시해 둠 (너무 자주 달지 않게 셀 때 씀) """
+    async with app.QuietBot(token=token()) as bot:
+        await bot.set_message_reaction(chat_id=chat_id, message_id=n, reaction=emoji)
+    row = next((m for m in history if int(m['message_id']) == n), None)
+    if row:
+        with contextlib.suppress(ClientError):  # 그사이 지워진 글
+            app.table.update_item(Key={'chat_id': row['chat_id'], 'timestamp': row['timestamp']}, UpdateExpression='SET reacted = :reacted', ExpressionAttributeValues={':reacted': emoji}, ConditionExpression='attribute_exists(chat_id)')
+    print("Reaction: sent")
+
+async def send_poll(chat_id, question, options, multiple, public, seconds):
+    async with app.QuietBot(token=token()) as bot:
+        return await bot.send_poll(chat_id=chat_id, question=question, options=options, allows_multiple_answers=multiple, is_anonymous=not public, open_period=seconds)
+
+async def stop_poll(chat_id, message_id):
+    async with app.QuietBot(token=token()) as bot:
+        return await bot.stop_poll(chat_id=chat_id, message_id=message_id)
+
+KINDS = {'photo': ("[사진",), 'video': ("[동영상", "[영상 메시지", "[GIF"), 'voice': ("[음성", "[오디오"), 'file': ("[파일",)}
+
+def find_messages(chat_id, cfg, words, kind, who, since, until, skip):
+    """ 저장된 글을 끝까지 훑어 낱말이 많이 맞는 것, 그중 최근 것부터. 고친 글은 마지막 것만 """
+    keys, seen, start = [w for w in memory.same(words).lower().split() if w], {}, None
+    condition = Key('chat_id').eq(str(chat_id)) & Key('timestamp').between(since or "2", f"{until}T99" if until else "9")
+    while True:
+        page = app.table.query(KeyConditionExpression=condition, ScanIndexForward=False, **({'ExclusiveStartKey': start} if start else {}))
+        for m in page.get('Items', []):
+            seen.setdefault(int(m['message_id']), m)
+        start = page.get('LastEvaluatedKey')
+        if not start:
+            break
+    rows = [m for m in seen.values() if not m.get('bot') and not m.get('from_bot') and int(m['message_id']) != skip and not app.wrote(m, cfg['excluded_ids'])
+            and (not who or who.lower() in m['user_name'].lower())
+            and (kind not in KINDS or m['message'].startswith(KINDS[kind])) and (kind != 'link' or app.URL_PATTERN.search(m['message']))]
+    hits = [(sum(k in m['message'].lower() for k in keys), m) for m in app.attach_media_text(rows, cfg['media'])]
+    return [m for score, m in sorted((h for h in hits if h[0] or not keys), key=lambda h: (h[0], h[1]['timestamp']), reverse=True)[:TalkConfig.FOUND]]
+
 async def post_summary(chat_id, count):
     """ 요약 봇이 방에 요약을 올리게 함 (/sum 을 친 것과 같음) """
     async with app.QuietBot(token=os.environ.get("TELEGRAM_TOKEN")) as bot:
@@ -528,15 +661,24 @@ def bounded(value, default):
         return default
 
 def should_join(chat_id, history, cfg, me):
-    """ 부르지 않았을 때 한마디 할지. 말한 지 얼마 안 됐으면 누가 말을 걸었을 때만 """
+    """ 부르지 않았을 때 한마디 할지. 말한 지 얼마 안 됐으면 누가 말을 걸었을 때만. 말이 필요 없으면 이모지만 달고 False """
     waiting, spoke = unanswered(history)
     if not waiting or marked(chat_id, "called"):  # 내 말 뒤로 새 글이 없거나, 방금 불려서 따로 답하는 중
         return False
     fresh = spoke and len(waiting) < TalkConfig.JOIN_MODES[cfg['talk_join']]['quiet_after']
     task = TalkConfig.JUDGE_FRESH.replace("[[N]]", str(len(waiting))) if fresh else TalkConfig.JUDGE_OPEN[cfg['talk_join']]
-    shown = app.format_messages_to_xml(app.attach_media_text(in_character(history, cfg), cfg['media']))
-    verdict = ask_model("talk-judge", AIConfig.MODEL_NAME, fill(TalkConfig.JUDGE + "\n" + task, me, cfg), [shown])
-    return (verdict.text or "").strip().upper().startswith("YES")
+    people = [m for m in history if not m.get('bot')]
+    since_last = next((i for i, m in enumerate(reversed(people)) if m.get('reacted')), len(people))
+    can_react = since_last >= TalkConfig.JOIN_MODES[cfg['talk_join']]['react_after'] or since_last == len(people)
+    judge = TalkConfig.JUDGE.replace("[[REACT]]", TalkConfig.JUDGE_REACT if can_react else "") + "\n" + task
+    if can_react:
+        judge += TalkConfig.JUDGE_WHEN_REACT.replace("[[EMOJI]]", " ".join(TalkConfig.REACTIONS))
+    shown = app.format_messages_to_xml(app.attach_media_text(in_character(history, cfg), cfg['media']), number=lambda m: can_react and not m.get('bot'))
+    verdict = (ask_model("talk-judge", AIConfig.MODEL_NAME, fill(judge, me, cfg), [shown]).text or "").strip()
+    choice = re.match(r"REACT\s+(\d+)\s+(\S+)", verdict, re.I)
+    if choice and can_react and choice[2].replace("\ufe0f", "") in TalkConfig.REACTIONS and int(choice[1]) in {int(m['message_id']) for m in people[-TalkConfig.REACT_REACH:]}:
+        asyncio.run(put_reaction(chat_id, int(choice[1]), choice[2].replace("\ufe0f", ""), history))
+    return verdict.upper().startswith("YES")
 
 def join_in(chat_id, cfg, me):
     """ 끼어들어 할 한마디. 끼어들지 않기로 했으면 None """
@@ -548,7 +690,7 @@ def join_in(chat_id, cfg, me):
     return ask_model("talk", AIConfig.SUMMARY_MODEL_NAME, fill(TalkConfig.SYSTEM, me, cfg, joining=True), [f"{known}\n\n{shown}\n\n{clock()}\n{TalkConfig.JOIN}"]).text
 
 def answer(event, cfg, me):
-    """ 부른 글에 답함. 필요하면 도구를 여러 번 씀. (말, 붙일 출처, 요약 봇에게 시킬 개수, 답장으로 달 글) """
+    """ 부른 글에 답함. 필요하면 도구를 여러 번 씀. (말, 붙일 출처, 요약 봇에게 시킬 개수, 답장으로 달 글). 이모지만 달고 끝냈으면 말은 None """
     chat_id, history = event['chat_id'], read_history(event['chat_id'], TalkConfig.HISTORY, cfg)
     box = Toolbox(event, cfg, history, time.monotonic() + TalkConfig.TOTAL_SECONDS)
     shown = in_character(history, cfg)
@@ -569,7 +711,7 @@ def answer(event, cfg, me):
         parts.append(note)
     quoted = f"<quoted>{html.escape(event['quoted'])}</quoted>\n" if event.get('quoted') else ""
     known = memory.about(chat_id, history + [{'user_id': event['user_id'], 'user_name': event['user']}], cfg['excluded_ids'] | cfg['no_memory_ids'])
-    known += "\n" + memory.diary_xml(chat_id, cfg['excluded_ids'])
+    known += "\n" + memory.diary_xml(chat_id, cfg['excluded_ids']) + polls_xml(chat_id)
     parts.append(f"{known}\n\n{box.show(shown)}\n\n{clock()}\n{quoted}<called by=\"{html.escape(event['user'])}\">{html.escape(event['text'])}</called>\n{TalkConfig.CALL}")
     contents = [types.Content(role='user', parts=[types.Part(text=p) if isinstance(p, str) else p for p in parts])]
     say_so = lambda text: contents.append(types.Content(role='user', parts=[types.Part(text=text)]))
@@ -598,9 +740,11 @@ def answer(event, cfg, me):
         contents.append(response.candidates[0].content)  # 모델이 준 그대로 돌려줘야 생각의 서명이 이어짐
         contents.append(types.Content(role='user', parts=[
             types.Part(function_response=types.FunctionResponse(id=c.id, name=c.name, response=box.run(c.name, c.args or {}))) for c in calls]))
+        if box.silent and len(calls) == 1:
+            return None, "", None, None
     # 사람처럼, 바로 앞 글에 하는 말이면 답장으로 달지 않음. 그사이 다른 글이 올라왔을 때만 어느 글에 한 말인지 보이게 함
     newest = app.get_clean_chat_history(chat_id, 2, with_bots=True)
-    return text, box.sources(), summary, event['message_id'] if any(m['message_id'] > event['message_id'] for m in newest) else None
+    return text, box.sources(), summary, box.point or event['message_id'] if box.point or any(m['message_id'] > event['message_id'] for m in newest) else None
 
 def handle_talk(event):
     """ 작업 함수 진입점: 부른 글에 답하거나, 말할 틈이 나면 끼어들지 정하고 한마디 함 """
@@ -623,8 +767,8 @@ def handle_talk(event):
                 return {'status': 'quiet'}
             me = asyncio.run(name_only())
             text, extra, reply_to = join_in(chat_id, cfg, me), "", None
-            if text is None:
-                return {'status': 'quiet'}
+        if text is None:
+            return {'status': 'reacted' if called else 'quiet'}
         text = app.strip_tags(text.strip())[:TalkConfig.MAX_CHARS]
         if not text:
             raise ValueError("empty answer")

@@ -1,6 +1,6 @@
 """
 대화 봇의 장기 기억. 방마다 한 파티션(MEMORY#방번호)에 기억을 하나씩 따로 두고, 지울 때까지 남긴다.
-(단기 기억은 따로 두지 않는다. 7일 동안 남는 대화 원문을 그대로 읽는다)
+(단기 기억은 따로 두지 않는다. 30일 동안 남는 대화 원문을 그대로 읽는다)
 
 모델은 고칠 것을 제안만 하고, 저장은 여기서 확인한 뒤에 한다.
 - 근거가 된 글이 실제로 있고, 모델이 옮긴 말이 그 글에 그대로 있어야 한다.
@@ -24,10 +24,11 @@ from botocore.exceptions import ClientError
 from google.genai import types
 
 import app
-from settings import AIConfig, MemoryConfig
+from settings import AIConfig, KEEP_DAYS, MemoryConfig
 
 KST = timezone(timedelta(hours=9))
 ROOM = 'room'                 # 방 모두의 일
+POLLS_PARTITION = 'TALK_POLLS'
 ROOMS_PARTITION = 'TALK_ROOMS'  # 대화 봇이 있는 방과, 어디까지 읽고 적었는지
 
 now = lambda: datetime.now(KST).isoformat()
@@ -83,7 +84,7 @@ def recent_diary(chat_id):
 
 def diary_xml(chat_id, excluded=()):
     """ 모델에게 늘 보일 요즘 일기 """
-    lines = [f'<e id="{r["line_id"]}" day="{r["day"]}">{html.escape(r["text"])}</e>\n' for r in diary(chat_id, recent_diary(chat_id), excluded=excluded)]
+    lines = [f'<e id="{r["line_id"]}" day="{r["day"]}" n="{r["sources"][0]}">{html.escape(r["text"])}</e>\n' for r in diary(chat_id, recent_diary(chat_id), excluded=excluded)]
     return "<diary>\n" + "".join(lines) + "</diary>" if lines else ""
 
 def search(chat_id, words="", old=False, excluded=(), since="", until=""):
@@ -91,7 +92,7 @@ def search(chat_id, words="", old=False, excluded=(), since="", until=""):
     keys = [w for w in same(words).lower().split() if w]
     hit = lambda r: (r['owner_id'] == ROOM or int(r['owner_id']) not in excluded) and (not keys or any(k in f"{r.get('owner_name', '')} {r['fact']}".lower() for k in keys))
     show = lambda r: {'id': r['fact_id'], 'about': "the room" if r['owner_id'] == ROOM else r.get('owner_name'), 'fact': r['fact'], 'said_on': r['said_at'][:10]}
-    days = [{'id': r['line_id'], 'day': r['day'], 'what': r['text']} for r in diary(chat_id, since or "", until or "9", excluded)
+    days = [{'id': r['line_id'], 'day': r['day'], 'n': int(r['sources'][0]), 'what': r['text']} for r in diary(chat_id, since or "", until or "9", excluded)
             if not keys or any(k in r['text'].lower() for k in keys)][-MemoryConfig.DIARY_FOUND:]
     if since or until:
         return {'diary': days}
@@ -230,8 +231,8 @@ def delete_rows(chat_id, *prefixes):
     return len(keys)
 
 def remember_forgetting(chat_id, owner):
-    """ 잊어 달라고 한 때를 남김 (내용은 남기지 않음). 대화 원문이 7일 남으므로 그보다 하루 길게 """
-    app.table.put_item(Item={'chat_id': part(chat_id), 'timestamp': f"gone#{owner}", 'message_id': 0, 'at': now(), 'ttl': int(time.time()) + 8 * 24 * 60 * 60})
+    """ 잊어 달라고 한 때를 남김 (내용은 남기지 않음). 대화 원문보다 하루 길게 """
+    app.table.put_item(Item={'chat_id': part(chat_id), 'timestamp': f"gone#{owner}", 'message_id': 0, 'at': now(), 'ttl': int(time.time()) + (KEEP_DAYS + 1) * 24 * 60 * 60})
 
 def erase_one(chat_id, owner, fact_id):
     """ 하나를 옛 기록까지 지움 """
@@ -248,6 +249,11 @@ def erase_person(chat_id, user_id):
             app.table.delete_item(Key={'chat_id': part(chat_id), 'timestamp': r['timestamp']})
     return count
 
+def polls(chat_id):
+    """ 이 방에 올린 투표 (오래된 것부터). 줄 하나가 투표 하나이고, 정렬 키는 텔레그램의 투표 번호 """
+    page = app.table.query(KeyConditionExpression=Key('chat_id').eq(POLLS_PARTITION), FilterExpression=Attr('room').eq(str(chat_id)))
+    return sorted(page.get('Items', []), key=lambda r: r['made_at'])
+
 def forget_diary_line(chat_id, line_id, who):
     """ 일기 한 줄 지우기. 그 줄에 나온 사람만 """
     row = next((r for r in rows(chat_id, "day#") if r['line_id'] == line_id), None)
@@ -257,9 +263,11 @@ def forget_diary_line(chat_id, line_id, who):
     return {'saved': True, 'forgot': row['text']}
 
 def erase_room(chat_id):
-    """ 봇이 방에서 나갔을 때: 방의 기억을 모두 지움 """
+    """ 봇이 방에서 나갔을 때: 방의 기억과 투표 기록을 모두 지움 """
     app.table.delete_item(Key={'chat_id': ROOMS_PARTITION, 'timestamp': str(chat_id)})
     delete_rows(chat_id, "")
+    for r in polls(chat_id):
+        app.table.delete_item(Key={'chat_id': POLLS_PARTITION, 'timestamp': r['timestamp']})
 
 def move_room(old_id, new_id):
     """ 그룹이 슈퍼그룹으로 바뀌면 방 번호가 달라짐 -> 기억을 새 번호로 옮김 """
