@@ -1,6 +1,6 @@
 """
 대화 봇: 이 방의 전속 에이전트. 부르면 대답하고, 부탁받은 일(검색, 링크·파일 읽기, 기억하기)을 한다. 부르지 않으면 조용하다.
-페르소나는 talker.py, 장기 기억은 memory.py.
+페르소나는 talker.py, 장기 기억은 memory.py, 약속과 알림은 plans.py.
 
 요약 봇과는 이렇게 이어진다. (텔레그램에서 봇은 다른 봇의 글을 볼 수 없어, 둘 사이의 일은 모두 서버 안에서 함)
 - 대화 원문은 요약 봇이 저장하고(30일), 이 봇은 그것을 단기 기억으로 그대로 읽는다. 그래서 두 봇이 같은 방에 있어야 한다. 제외(/optout)도 함께 지킨다.
@@ -26,6 +26,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 import app
 import memory
+import plans
 from settings import AIConfig, KEEP_DAYS, TalkConfig
 from talker import TALKERS
 
@@ -122,20 +123,42 @@ def cut_lines(lines, length=3600):
         kept.append(line)
     return "\n".join(kept)
 
-def my_memory_view(chat_id, user_id):
+def whisper_id(message):
+    """ 본인과 봇에게만 보이는 글(ephemeral)의 번호. 보통 글이면 None. 라이브러리가 아직 모르는 칸이라 api_kwargs에 들어 있음 """
+    return getattr(message, 'ephemeral_message_id', None) or (getattr(message, 'api_kwargs', None) or {}).get('ephemeral_message_id')
+
+async def whisper(bot, chat_id, user_id, text, buttons=None, command=None, press=None):
+    """ 방에서 그 사람에게만 보이는 답. 나만 보이게 친 명령(command)이나 누른 버튼(press)에 15초 안에만 할 수 있음 """
+    extra = {'ephemeral_message_parameters': {'callback_query_id': press} if press else {'receiver_user_id': user_id}}
+    if command:
+        extra['reply_parameters'] = {'ephemeral_message_id': command}
+    await bot.send_message(chat_id=chat_id, text=text, reply_markup=buttons, api_kwargs=extra)
+
+def room_memory_view(chat_id, length=3600):
+    """ 방 모두의 기억과 요즘 일기 """
+    facts = memory.live(chat_id, memory.ROOM)
+    days = [f"• {int(r['day'][5:7])}월 {int(r['day'][8:])}일: {r['text']}" for r in memory.diary(chat_id, memory.recent_diary(chat_id), excluded=app.get_chat_settings(chat_id)['excluded_ids'])]
+    return "📒 이 방 모두의 일로 기억하는 것\n\n" + (cut_lines([f"• {r['fact']}" for r in facts], length * 5 // 9) or "아직 없습니다.") + ("\n\n📖 요즘 방 일기\n\n" + cut_lines(days, length * 4 // 9) if days else "")
+
+def whole_memory_view(chat_id, user_id):
+    """ 방에서 나만 보는 화면: 방의 기억과 내 기억을 한 글에 """
+    text, buttons = my_memory_view(chat_id, user_id, 1600)
+    return room_memory_view(chat_id, 1800) + "\n\n" + text, buttons
+
+def my_memory_view(chat_id, user_id, length=3600):
     """ 본인에게만 보이는 내 기억 목록과 지우기 단추. 이제 사실이 아닌 옛 기록도 함께 보임 """
     now_true, before = memory.live(chat_id, user_id), {}
     for r in memory.past(chat_id, user_id):
         before[r['fact_id']] = r
     ended = [r for key, r in before.items() if key not in {n['fact_id'] for n in now_true}]
     if not now_true and not ended:
-        return "이 방에서 기억하고 있는 것이 없습니다.", None
+        return "나에 대해 기억하고 있는 것이 없습니다.", None
     lines, buttons = [], []
     for i, r in enumerate(now_true + ended, 1):
         old = f" (전에는: {before[r['fact_id']]['fact']})" if r in now_true and r['fact_id'] in before else "" if r in now_true else " (지난 일)"
         lines.append(f"{i}. {r['fact']}{old}")
         buttons.append(InlineKeyboardButton(f"🗑 {i}", callback_data=f"del|{chat_id}|{r['fact_id']}"))
-    return "📒 이 방에서 나에 대해 기억하는 것\n\n" + cut_lines(lines) + "\n\n지울 번호를 눌러 주세요. 모두 지우고 더 적지 않게 하려면 단톡방에서 /forget 을 쳐 주세요.", InlineKeyboardMarkup([buttons[i:i + 5] for i in range(0, len(buttons), 5)][:18])
+    return "📒 이 방에서 나에 대해 기억하는 것\n\n" + cut_lines(lines, length) + "\n\n지울 번호를 눌러 주세요. 모두 지우고 더 적지 않게 하려면 단톡방에서 /forget 을 쳐 주세요.", InlineKeyboardMarkup([buttons[i:i + 5] for i in range(0, len(buttons), 5)][:18])
 
 async def handle_private(bot, message):
     """ 1:1 방: /memory의 단추로 들어왔으면 내 기억을 보임 """
@@ -147,32 +170,54 @@ async def handle_private(bot, message):
     text, buttons = my_memory_view(chat_id, message.from_user.id)
     await bot.send_message(chat_id=message.chat.id, text=text, reply_markup=buttons)
 
+async def show_mine(bot, query):
+    """ 방에 보이는 /memory 글의 '나만 보기' 버튼. 나만 보이는 글을 보내지 못하면 1:1 방을 열어 줌 """
+    chat_id = query.message.chat.id
+    text, buttons = whole_memory_view(chat_id, query.from_user.id)
+    try:
+        await whisper(bot, chat_id, query.from_user.id, text, buttons, press=query.id)
+        await bot.answer_callback_query(callback_query_id=query.id)
+    except telegram.error.TelegramError as e:
+        print(f"Whisper Error: {type(e).__name__}: {e}")
+        await bot.answer_callback_query(callback_query_id=query.id, url=f"https://t.me/{(await who_am_i(bot)).username}?start={app.make_chat_token(chat_id)}")
+
 async def handle_button(bot, query):
-    """ 내 기억 하나 지우기. 누른 사람의 번호로만 찾으므로 남의 기억은 지울 수 없음 """
+    """ 약속 글의 버튼, 내 기억 보기, 내 기억 하나 지우기. 누른 사람의 번호로만 찾으므로 남의 기억은 지울 수 없음 """
     kind, _, rest = (query.data or "").partition("|")
     chat_id, _, fact_id = rest.partition("|")
+    if kind == "plan" and re.fullmatch(r"[0-9a-f]{8}\|(?:yes|no|\d{1,2})", rest):
+        await plans.press(bot, query, chat_id, fact_id)
+        return
+    if kind == "mine" and query.message:
+        await show_mine(bot, query)
+        return
     if kind != "del" or not re.fullmatch(r"-?\d+", chat_id) or not re.fullmatch(r"[0-9a-f]{6}", fact_id):
         return
     memory.erase_one(chat_id, str(query.from_user.id), fact_id)
     await bot.answer_callback_query(callback_query_id=query.id, text="지웠습니다.")
-    if query.message:
+    hidden = whisper_id(query.message)
+    if hidden:  # 방에서 나만 보던 글
+        text, buttons = whole_memory_view(chat_id, query.from_user.id)
+        await bot.do_api_request("editEphemeralMessageText", api_kwargs={'chat_id': query.message.chat.id, 'receiver_user_id': query.from_user.id, 'ephemeral_message_id': hidden, 'text': text,
+                                                                        **({'reply_markup': buttons.to_dict()} if buttons else {})})
+    elif query.message:
         text, buttons = my_memory_view(chat_id, query.from_user.id)
         await bot.edit_message_text(chat_id=query.message.chat.id, message_id=query.message.message_id, text=text, reply_markup=buttons)
 
 async def handle_command(bot, message):
-    """ 단톡방에서 친 /memory, /forget, /remember. 나머지 명령은 요약 봇의 것이라 지나감 """
+    """ 단톡방에서 친 /memory, /forget, /remember. 나머지 명령은 요약 봇의 것이라 지나감. 나만 보이게 친 명령에는 나만 보이게 답함 """
     word, target = message.text.split()[0].lower().partition('@')[::2]
     if word not in ("/memory", "/forget", "/remember"):
         return
     me = await who_am_i(bot)
     if target and target != (me.username or "").lower():
         return
-    chat_id, user_id, buttons = message.chat.id, message.from_user.id, None
-    if word == "/memory":
-        facts = memory.live(chat_id, memory.ROOM)
-        days = [f"• {int(r['day'][5:7])}월 {int(r['day'][8:])}일: {r['text']}" for r in memory.diary(chat_id, memory.recent_diary(chat_id), excluded=app.get_chat_settings(chat_id)['excluded_ids'])]
-        text = "📒 이 방 모두의 일로 기억하는 것\n\n" + (cut_lines([f"• {r['fact']}" for r in facts], 2000) or "아직 없습니다.") + ("\n\n📖 요즘 방 일기\n\n" + cut_lines(days, 1600) if days else "") + "\n\n나에 대한 기억은 아래 단추를 누르면 1:1 방에서 나만 볼 수 있습니다."
-        buttons = InlineKeyboardMarkup([[InlineKeyboardButton("내 기억 보기", url=f"https://t.me/{me.username}?start={app.make_chat_token(chat_id)}")]])
+    chat_id, user_id, buttons, hidden = message.chat.id, message.from_user.id, None, whisper_id(message)
+    if word == "/memory" and hidden:
+        text, buttons = whole_memory_view(chat_id, user_id)
+    elif word == "/memory":
+        text = room_memory_view(chat_id) + "\n\n나에 대한 기억은 아래 단추를 누르면 나만 볼 수 있습니다."
+        buttons = InlineKeyboardMarkup([[InlineKeyboardButton("내 기억 보기", callback_data="mine|"), InlineKeyboardButton("1:1 방에서 보기", url=f"https://t.me/{me.username}?start={app.make_chat_token(chat_id)}")]])
     elif word == "/forget":
         app.set_member_flag(chat_id, user_id, 'no_memory_ids', True)
         memory.erase_person(chat_id, user_id)
@@ -181,7 +226,14 @@ async def handle_command(bot, message):
         memory.remember_forgetting(chat_id, user_id)  # 적지 말라고 한 동안의 글로는 적지 않음
         app.set_member_flag(chat_id, user_id, 'no_memory_ids', False)
         text = "✅ 지금부터 나에 대한 것을 다시 기억합니다."
-    await bot.send_message(chat_id=chat_id, text=text, reply_markup=buttons)
+    if not hidden:
+        await bot.send_message(chat_id=chat_id, text=text, reply_markup=buttons)
+        return
+    try:
+        await whisper(bot, chat_id, user_id, text, buttons, command=hidden)
+    except telegram.error.TelegramError as e:  # 방에 드러내지 않고 1:1 방으로 보냄 (그 방을 연 적이 없으면 보내지 못함)
+        print(f"Whisper Error: {type(e).__name__}: {e}")
+        await bot.send_message(chat_id=user_id, text=text, reply_markup=buttons)
 
 # ===============================================================
 # 투표
@@ -193,14 +245,7 @@ def tally_line(tally):
 
 def set_poll(poll_id, condition=None, **values):
     """ 투표 기록을 고침. 조건이 맞지 않으면(이미 닫힘, 기록 없음) False """
-    try:
-        app.table.update_item(Key={'chat_id': memory.POLLS_PARTITION, 'timestamp': str(poll_id)}, UpdateExpression='SET ' + ', '.join(f'{k} = :{k}' for k in values),
-                              ExpressionAttributeValues={f':{k}': v for k, v in values.items()}, ConditionExpression=Attr('is_open').eq(True) if condition is None else condition)
-        return True
-    except ClientError as e:
-        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
-            raise
-        return False
+    return memory.change_row(memory.POLLS_PARTITION, poll_id, Attr('is_open').eq(True) if condition is None else condition, **values)
 
 def as_tally(poll):
     return [{'text': o.text, 'votes': o.voter_count} for o in poll.options]
@@ -214,9 +259,10 @@ async def handle_poll(bot, poll):
     await bot.send_message(chat_id=int(row['room']), text=f"📊 투표가 끝났습니다. {result}", reply_parameters=telegram.ReplyParameters(message_id=int(row['poll_message']), allow_sending_without_reply=True))
 
 def polls_xml(chat_id):
-    """ 모델에게 보일 최근 투표 """
+    """ 모델에게 보일 최근 투표. 끝날 때까지 숨기기로 한 결과는 모델에게도 보이지 않음 """
     rows = memory.polls(chat_id)[-TalkConfig.POLLS:]
-    return "\n<polls>\n" + "".join(f'<poll n="{r["poll_message"]}" open="{"yes" if r["is_open"] else "no"}" made="{r["made_at"][:16]}" voters="{r["voters"]}">{html.escape(r["question"])}: {html.escape(tally_line(r["tally"]))}</poll>\n' for r in rows) + "</polls>" if rows else ""
+    shown = lambda r: "votes are hidden until it closes. Options: " + ", ".join(o['text'] for o in r['tally']) if r['is_open'] and r.get('hidden') else tally_line(r['tally'])
+    return "\n<polls>\n" + "".join(f'<poll n="{r["poll_message"]}" open="{"yes" if r["is_open"] else "no"}" made="{r["made_at"][:16]}" voters="{r["voters"]}">{html.escape(r["question"])}: {html.escape(shown(r))}</poll>\n' for r in rows) + "</polls>" if rows else ""
 
 def file_info(message):
     """ 이 글에 붙은 사진·음성·영상·파일 (이 봇이 받은 파일 번호) """
@@ -250,8 +296,9 @@ async def handle_update(event):
             if message.migrate_to_chat_id:
                 memory.move_room(chat_id, message.migrate_to_chat_id)
                 return
-            if message.left_chat_member:  # 방에서 나간 사람의 기억은 지움
+            if message.left_chat_member:  # 방에서 나간 사람의 기억과 약속에 한 답은 지움
                 memory.erase_person(chat_id, message.left_chat_member.id)
+                plans.leave(chat_id, message.left_chat_member.id)
                 return
             if message.from_user.is_bot:
                 return
@@ -353,11 +400,15 @@ def ask_model(where, model, system, contents, tools=None, seconds=None, **more):
 # ===============================================================
 
 def tool(name, description, required=(), **properties):
-    kinds = {'n': 'INTEGER', 'count': 'INTEGER', 'minutes': 'INTEGER', 'include_old': 'BOOLEAN', 'enough': 'BOOLEAN', 'multiple': 'BOOLEAN', 'secret': 'BOOLEAN', 'keep': 'BOOLEAN', 'options': 'ARRAY'}
+    kinds = {'n': 'INTEGER', 'count': 'INTEGER', 'minutes': 'INTEGER', 'include_old': 'BOOLEAN', 'enough': 'BOOLEAN', 'multiple': 'BOOLEAN', 'secret': 'BOOLEAN', 'keep': 'BOOLEAN', 'members_add': 'BOOLEAN', 'hide_votes': 'BOOLEAN', 'gather': 'BOOLEAN', 'going': 'BOOLEAN',
+             'options': 'ARRAY', 'items': 'ARRAY', 'add_items': 'ARRAY', 'drop_items': 'ARRAY', 'remind_minutes': 'ARRAY'}
     return types.FunctionDeclaration(name=name, description=description, parameters=types.Schema(type='OBJECT', required=list(required), properties={
-        key: types.Schema(type=kinds.get(key, 'STRING'), items=types.Schema(type='STRING') if kinds.get(key) == 'ARRAY' else None, description=about if isinstance(about, str) else None, enum=None if isinstance(about, str) else list(about)) for key, about in properties.items()}))
+        key: types.Schema(type=kinds.get(key, 'STRING'), items=types.Schema(type='INTEGER' if key == 'remind_minutes' else 'STRING') if kinds.get(key) == 'ARRAY' else None, description=about if isinstance(about, str) else None, enum=None if isinstance(about, str) else list(about)) for key, about in properties.items()}))
 
 QUOTE = "Words copied exactly from what the caller wrote, which show it"
+WHEN = "Date and time in Korea, YYYY-MM-DD HH:MM"
+WEEKDAY = "The weekday they said, such as 토. Leave it out if they said none"
+REMIND = "How many minutes before to remind, such as [1440, 60]. 0 is at the time itself. Only if they said when to remind"
 SCOPE = ('caller', 'room', 'other_person')  # 'me'로 두면 모델이 봇 자신으로 읽음
 TOOLS = [types.Tool(function_declarations=[
     tool("web_search", "Search the web with Google and get the facts back.", ['query'], query="A full question with the names, place and date that matter"),
@@ -380,8 +431,16 @@ TOOLS = [types.Tool(function_declarations=[
     tool("point_to", "Post your answer as a reply to an earlier message, so that one tap takes people to it.", ['n'], n="The n of that message, from <logs>, find_message, <diary> or <polls>"),
     tool("react", "Put one emoji on a message.", ['emoji'], emoji=TalkConfig.REACTIONS, n="The n of the message. Leave it out for the message that called you", enough="true if the emoji is all you want to say"),
     tool("make_poll", "Post a Telegram poll in the room. Only when the caller asks for a poll or a vote.", ['question', 'options'], question="Short question in your voice", options="2 to 10 short options",
-         multiple="true if people may choose several", secret="true only if they ask for a secret vote", minutes="Close by itself after this many minutes, if they gave a deadline"),
+         multiple="true if people may choose several", secret="true only if they ask for a secret vote",
+         members_add="true if people should be able to add their own options: they ask for it, or the list may be missing some, such as food, places or dates. Not possible in a secret vote",
+         hide_votes="true only if they want the votes hidden until the poll closes", minutes="Close by itself after this many minutes, if they gave a deadline"),
     tool("close_poll", "End a poll you posted and get the result.", ['n'], n="The n in <polls>", keep="true if the result decides something that matters after this week, such as a trip date"),
+    tool("make_plan", "Post a meetup, a reminder or a checklist in the room as a card, and remind them in time. Only when the caller asks for it.", ['title'], title="Short name of it, such as 저녁 모임 or 보고서 내기", when=WHEN + ". Leave it out only for a checklist without a date", weekday=WEEKDAY,
+         place="Where, if they said it", remind_minutes=REMIND, gather="true for a meetup that people join: the card gets buttons to say who is coming. false for a plain reminder or checklist",
+         items="Things to bring or do, each a few words. The card gets a button for each"),
+    tool("change_plan", "Change a plan in <plans>. Give only what changes.", ['id'], id="The id in <plans>", title="New name", when=WHEN, weekday=WEEKDAY, place="New place", remind_minutes=REMIND, add_items="Items to add", drop_items="Items to take off, exactly as in <plans>"),
+    tool("cancel_plan", "Cancel a plan in <plans>, or take down a checklist.", ['id'], id="The id in <plans>"),
+    tool("answer_plan", "Write down whether the caller is coming to a plan. Only for the caller, never for someone else.", ['id', 'going'], id="The id in <plans>", going="true if coming"),
 ])]
 
 class Toolbox:
@@ -390,7 +449,7 @@ class Toolbox:
         self.event, self.cfg, self.chat_id, self.deadline = event, cfg, event['chat_id'], deadline
         self.saved, self.pages, self.queries = False, {}, []
         self.files, self.urls, self.history, self.memos_read = {}, set(), [], set()
-        self.point, self.silent, self.polled, self.ids = None, False, False, {int(event['message_id'])}
+        self.point, self.silent, self.polled, self.planned, self.ids = None, False, False, 0, {int(event['message_id'])}
         self.know(history)
         self.files.update({f['n']: {**f, 'token': token()} for f in event.get('files') or []})  # 이 봇이 받은 파일 번호는 이 봇의 토큰으로만 받을 수 있음
         self.add_urls(event['text'], event.get('quoted'))
@@ -421,6 +480,8 @@ class Toolbox:
         """ 도구 하나를 쓰고 모델에게 돌려줄 결과를 만듦. 실패해도 모델이 다른 길을 찾게 알려 줌 """
         try:
             return getattr(self, name)(**args) if name in {f.name for f in TOOLS[0].function_declarations} else {'error': "no such tool"}
+        except plans.Refused as e:
+            return {'error': str(e)}
         except Exception as e:
             print(f"Tool Error: {name}: {type(e).__name__}: {e}")
             if getattr(e, 'code', None) == 402:
@@ -523,7 +584,7 @@ class Toolbox:
 
     def point_to(self, n):
         n = int(n)
-        if n not in self.ids and not any(n in map(int, r['sources']) for r in memory.diary(self.chat_id, excluded=self.cfg['excluded_ids'])) and not any(n == r['poll_message'] for r in memory.polls(self.chat_id)):
+        if n not in self.ids and not any(n in map(int, r['sources']) for r in memory.diary(self.chat_id, excluded=self.cfg['excluded_ids'])) and not any(n == r['poll_message'] for r in memory.polls(self.chat_id)) and not any(n == r['card'] for r in plans.current(self.chat_id)):
             return {'error': "no such message. Use find_message first"}
         self.point = n
         return {'ok': "your answer will be posted as a reply to that message"}
@@ -536,17 +597,18 @@ class Toolbox:
         self.silent = bool(enough)
         return {'ok': True}
 
-    def make_poll(self, question, options, multiple=False, secret=False, minutes=None):
+    def make_poll(self, question, options, multiple=False, secret=False, minutes=None, members_add=False, hide_votes=False):
         options = list(dict.fromkeys(app.clip(memory.same(o), 100) for o in options if memory.same(o)))[:10]
         if len(options) < 2 or not memory.same(question):
             return {'error': "a poll needs a question and at least two different options"}
         if self.polled:
             return {'error': "you already posted one"}
         self.polled = True
-        sent = asyncio.run(send_poll(self.chat_id, app.clip(memory.same(question), 300), options, bool(multiple), not secret, max(1, min(int(minutes), 43200)) * 60 if minutes else None))
+        members_add = bool(members_add) and not secret  # 텔레그램은 비밀 투표에 답을 더하지 못하게 함
+        sent = asyncio.run(send_poll(self.chat_id, app.clip(memory.same(question), 300), options, bool(multiple), not secret, max(1, min(int(minutes), 43200)) * 60 if minutes else None, members_add, bool(hide_votes)))
         app.table.put_item(Item={'chat_id': memory.POLLS_PARTITION, 'timestamp': str(sent.poll.id), 'message_id': 0, 'room': str(self.chat_id), 'poll_message': sent.message_id, 'question': sent.poll.question,
-                                 'tally': as_tally(sent.poll), 'voters': 0, 'is_open': True, 'made_at': memory.now(), 'ttl': int(time.time()) + (KEEP_DAYS + 1) * 24 * 60 * 60})
-        return {'posted': True, 'note': "The room can see the poll. Say one short line, without repeating the options."}
+                                 'tally': as_tally(sent.poll), 'voters': 0, 'is_open': True, 'hidden': bool(hide_votes), 'made_at': memory.now(), 'ttl': int(time.time()) + (KEEP_DAYS + 1) * 24 * 60 * 60})
+        return {'posted': True, 'members_can_add_options': members_add, 'votes_hidden_until_it_closes': bool(hide_votes), 'note': "The room can see the poll. Say one short line, without repeating the options."}
 
     def close_poll(self, n, keep=False):
         row = next((r for r in memory.polls(self.chat_id) if int(r['poll_message']) == int(n)), None)
@@ -563,6 +625,35 @@ class Toolbox:
         if keep and poll.total_voter_count:
             memory.add(self.chat_id, memory.ROOM, {'user_name': self.event['user'], 'message_id': int(n)}, int(self.event['user_id']), app.clip(f"투표 '{row['question']}' 결과는 {result}이다", 100), memory.now())
         return {'closed': True, 'voters': poll.total_voter_count, 'result': result}
+
+    def show_plan(self, row, late=()):
+        """ 약속을 올리거나 고친 뒤 모델에게 돌려줄 값. 코드가 읽은 날짜와 요일을 그대로 말하게 함 """
+        self.planned += 1
+        return {'saved': True, 'id': row['timestamp'], **({'when': plans.when_text(row['at']), 'reminds': [plans.before_text(int(m)) for m in row['remind']]} if row['at'] else {}),
+                **({'too_late_to_remind': [plans.before_text(m) for m in late]} if late else {}), 'note': "The room can see the card. Say one short line with the day and time as given here, without repeating the rest."}
+
+    def make_plan(self, title, when="", weekday="", place="", remind_minutes=None, gather=False, items=None):
+        if self.planned >= 3:
+            return {'error': "that is enough plans for one message"}
+        return self.show_plan(*plans.make(self.chat_id, self.event['user_id'], title, when, weekday, place, remind_minutes, gather, items))
+
+    def change_plan(self, id, **changes):
+        row, late = plans.change(self.chat_id, id, **changes)
+        self.point = int(row['card']) or None
+        return self.show_plan(row, late)
+
+    def cancel_plan(self, id):
+        row = plans.cancel(self.chat_id, id)
+        self.planned, self.point = self.planned + 1, int(row['card']) or None
+        return {'cancelled': row['title']}
+
+    def answer_plan(self, id, going):
+        row = plans.find(self.chat_id, id)
+        if not row['gather']:
+            return {'error': "that plan does not ask who is coming"}
+        plans.answer(row, telegram.User(id=int(self.event['user_id']), first_name=self.event['user'], is_bot=False), bool(going))
+        plans.redraw_now(id)
+        return {'saved': True, 'going': bool(going)}
 
     def sources(self):
         """ 검색한 답에 붙일 출처와 검색어 링크 (HTML) """
@@ -622,9 +713,10 @@ async def put_reaction(chat_id, n, emoji, history):
             app.table.update_item(Key={'chat_id': row['chat_id'], 'timestamp': row['timestamp']}, UpdateExpression='SET reacted = :reacted', ExpressionAttributeValues={':reacted': emoji}, ConditionExpression='attribute_exists(chat_id)')
     print("Reaction: sent")
 
-async def send_poll(chat_id, question, options, multiple, public, seconds):
+async def send_poll(chat_id, question, options, multiple, public, seconds, members_add=False, hide_votes=False):
     async with app.QuietBot(token=token()) as bot:
-        return await bot.send_poll(chat_id=chat_id, question=question, options=options, allows_multiple_answers=multiple, is_anonymous=not public, open_period=seconds)
+        return await bot.send_poll(chat_id=chat_id, question=question, options=options, allows_multiple_answers=multiple, is_anonymous=not public, open_period=seconds,
+                                   api_kwargs={**({'allow_adding_options': True} if members_add else {}), **({'hide_results_until_closes': True} if hide_votes else {})} or None)
 
 async def stop_poll(chat_id, message_id):
     async with app.QuietBot(token=token()) as bot:
@@ -711,7 +803,7 @@ def answer(event, cfg, me):
         parts.append(note)
     quoted = f"<quoted>{html.escape(event['quoted'])}</quoted>\n" if event.get('quoted') else ""
     known = memory.about(chat_id, history + [{'user_id': event['user_id'], 'user_name': event['user']}], cfg['excluded_ids'] | cfg['no_memory_ids'])
-    known += "\n" + memory.diary_xml(chat_id, cfg['excluded_ids']) + polls_xml(chat_id)
+    known += "\n" + memory.diary_xml(chat_id, cfg['excluded_ids']) + polls_xml(chat_id) + plans.as_xml(chat_id)
     parts.append(f"{known}\n\n{box.show(shown)}\n\n{clock()}\n{quoted}<called by=\"{html.escape(event['user'])}\">{html.escape(event['text'])}</called>\n{TalkConfig.CALL}")
     contents = [types.Content(role='user', parts=[types.Part(text=p) if isinstance(p, str) else p for p in parts])]
     say_so = lambda text: contents.append(types.Content(role='user', parts=[types.Part(text=text)]))
@@ -731,11 +823,12 @@ def answer(event, cfg, me):
             break
         if not calls:
             text = response.text or ""
-            if last or checked or box.saved or not re.search(TalkConfig.CLAIM, text):
+            wrong = TalkConfig.CLAIM_CHECK if not box.saved and re.search(TalkConfig.CLAIM, text) else TalkConfig.PROMISE_CHECK if not box.planned and re.search(TalkConfig.PROMISE, text) else None
+            if last or checked or not wrong:
                 break
-            checked = True  # 저장하지 않고 기억했다고 말함 -> 한 번 되돌려 보냄
+            checked = True  # 저장하지 않고 기억했다고, 예약하지 않고 알려 주겠다고 말함 -> 한 번 되돌려 보냄
             contents.append(response.candidates[0].content)
-            say_so(TalkConfig.CLAIM_CHECK)
+            say_so(wrong)
             continue
         contents.append(response.candidates[0].content)  # 모델이 준 그대로 돌려줘야 생각의 서명이 이어짐
         contents.append(types.Content(role='user', parts=[

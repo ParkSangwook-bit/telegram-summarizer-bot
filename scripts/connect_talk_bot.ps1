@@ -22,4 +22,11 @@ $bot = aws cloudformation describe-stacks --region $Region --stack-name $Stack -
 $hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($token))
 $secret = [Convert]::ToHexString($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes("telegram-webhook-secret"))).ToLower()
 $set = Invoke-RestMethod "$api/setWebhook" -Method Post -Body @{ url = ($bot.Trim() -replace "/bot$", "/talk"); secret_token = $secret; drop_pending_updates = "true"; allowed_updates = '["message","my_chat_member","callback_query","poll"]' }
+# 명령 셋은 친 사람과 봇에게만 보이게 함 (is_ephemeral)
+$commands = @(
+    @{ command = "memory"; description = "이 방의 기억과 내 기억 보기"; is_ephemeral = $true }
+    @{ command = "forget"; description = "내 기억을 모두 지우고 더 적지 않기"; is_ephemeral = $true }
+    @{ command = "remember"; description = "내 기억을 다시 적기"; is_ephemeral = $true }
+)
+$null = Invoke-RestMethod "$api/setMyCommands" -Method Post -ContentType "application/json; charset=utf-8" -Body (@{ commands = $commands; scope = @{ type = "all_group_chats" } } | ConvertTo-Json -Depth 4)
 if ($set.ok) { Write-Host "✅ 연결했습니다. 이제 요약 봇이 있는 방에 @$($me.username) 을 넣어 주세요." } else { Write-Host "❌ 텔레그램에 연결하지 못했습니다." }

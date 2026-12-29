@@ -30,6 +30,7 @@ from settings import AIConfig, KEEP_DAYS, MemoryConfig
 KST = timezone(timedelta(hours=9))
 ROOM = 'room'                 # 방 모두의 일
 POLLS_PARTITION = 'TALK_POLLS'
+PLANS_PARTITION = 'TALK_PLANS'  # 약속 (plans.py)
 LAUGHS = set(unicodedata.normalize('NFKC', "ㅋㅎㅠㅜ"))
 ROOMS_PARTITION = 'TALK_ROOMS'  # 대화 봇이 있는 방과, 어디까지 읽고 적었는지
 
@@ -259,10 +260,24 @@ def erase_person(chat_id, user_id):
             app.table.delete_item(Key={'chat_id': part(chat_id), 'timestamp': r['timestamp']})
     return count
 
-def polls(chat_id):
-    """ 이 방에 올린 투표 (오래된 것부터). 줄 하나가 투표 하나이고, 정렬 키는 텔레그램의 투표 번호 """
-    page = app.table.query(KeyConditionExpression=Key('chat_id').eq(POLLS_PARTITION), FilterExpression=Attr('room').eq(str(chat_id)))
+def posted(partition, chat_id):
+    """ 이 방에 올린 투표나 약속 (오래된 것부터). 줄 하나가 하나이고, 정렬 키는 투표 번호나 약속 번호 """
+    page = app.table.query(KeyConditionExpression=Key('chat_id').eq(partition), FilterExpression=Attr('room').eq(str(chat_id)), ConsistentRead=True)
     return sorted(page.get('Items', []), key=lambda r: r['made_at'])
+
+def polls(chat_id):
+    return posted(POLLS_PARTITION, chat_id)
+
+def change_row(partition, key, condition, **values):
+    """ 투표나 약속을 고침. 조건이 맞지 않으면(이미 닫힘, 기록 없음) False """
+    try:
+        app.table.update_item(Key={'chat_id': partition, 'timestamp': str(key)}, UpdateExpression='SET ' + ', '.join(f'#{k} = :{k}' for k in values), ExpressionAttributeNames={f'#{k}': k for k in values},
+                              ExpressionAttributeValues={f':{k}': v for k, v in values.items()}, ConditionExpression=condition)
+        return True
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            raise
+        return False
 
 def forget_diary_line(chat_id, line_id, who):
     """ 일기 한 줄 지우기. 그 줄에 나온 사람만 """
@@ -273,16 +288,19 @@ def forget_diary_line(chat_id, line_id, who):
     return {'saved': True, 'forgot': row['text']}
 
 def erase_room(chat_id):
-    """ 봇이 방에서 나갔을 때: 방의 기억과 투표 기록을 모두 지움 """
+    """ 봇이 방에서 나갔을 때: 방의 기억, 투표, 약속을 모두 지움 """
     app.table.delete_item(Key={'chat_id': ROOMS_PARTITION, 'timestamp': str(chat_id)})
     delete_rows(chat_id, "")
-    for r in polls(chat_id):
-        app.table.delete_item(Key={'chat_id': POLLS_PARTITION, 'timestamp': r['timestamp']})
+    for partition in (POLLS_PARTITION, PLANS_PARTITION):
+        for r in posted(partition, chat_id):
+            app.table.delete_item(Key={'chat_id': partition, 'timestamp': r['timestamp']})
 
 def move_room(old_id, new_id):
     """ 그룹이 슈퍼그룹으로 바뀌면 방 번호가 달라짐 -> 기억을 새 번호로 옮김 """
     for r in rows(old_id, ""):
         app.table.put_item(Item={**r, 'chat_id': part(new_id)})
+    for r in posted(PLANS_PARTITION, old_id):  # 글 번호도 달라지므로, 약속은 옮기되 앞서 올린 약속 글은 놓음
+        change_row(PLANS_PARTITION, r['timestamp'], Attr('chat_id').exists(), room=str(new_id), card=0)
     enter_room(new_id, (room(old_id) or {}).get('diary_from'))
     erase_room(old_id)
 

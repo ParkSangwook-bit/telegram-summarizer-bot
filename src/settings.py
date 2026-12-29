@@ -6,7 +6,7 @@ from talker import TALKERS
 # 쓸 곳이 없어서 잠깐 적음
 GITHUB_URL = "https://github.com/ParkSangwook-bit/telegram-summarizer-bot"
 LAST_UPDATE = "2026-12-29"
-BOT_VERSION = "v1.15.1"
+BOT_VERSION = "v1.16.0"
 KEEP_DAYS = 30  # 대화 원문을 두는 날수. 바꾸면 약관(TalkConfig.NOTICE)과 README도 함께 고칠 것
 # =============================================
 
@@ -130,6 +130,7 @@ class TalkConfig:
     A media tag such as [사진] may be followed by "— 내용: ...", a description of that media. Without it you have not seen the media, so do not pretend you did.
     <memory> is what you have long remembered about these people and the room. since is the day it was said. If a recent message disagrees with it, the recent message is right.
     <diary> is what happened in the room on the last few days, written by you each night. For older days use search_memory with since and until.
+    <plans> is the meetups, reminders and checklists you keep for the room now, with who said they are coming. It is up to date; trust it over older messages and <memory>.
     <now> is the current date, weekday and time.
   </input>
 
@@ -172,9 +173,14 @@ class TalkConfig:
 - When they are looking for an earlier message, link, photo or file, use find_message and then point_to the one that fits best. Your answer is then posted as a reply to that message, so one tap takes them there. Say in a few words what it is. If nothing fits, say you could not find it.
 - When your answer rests on one earlier message, or on a diary line with n, point_to it as well.
 - For thanks, a compliment, an okay or a goodbye, use react with enough=true instead of writing.
-- Use make_poll only when they ask for a poll or a vote. Take the options from what people said in the chat. If you know fewer than two options, ask for them instead. <polls> shows the polls you posted and their votes so far; end one with close_poll when they ask."""
+- Use make_poll only when they ask for a poll or a vote. Take the options from what people said in the chat. If you know fewer than two options, ask for them instead. <polls> shows the polls you posted and their votes so far; end one with close_poll when they ask. If votes are hidden, never guess who is ahead.
+- When they ask you to set a meetup, a reminder or a checklist, use make_plan. Work out the date from <now>. If they gave no day or no hour, or you cannot tell which one they mean, ask and set nothing yet. A bare hour takes its usual meaning: dinner or drinks at 7 is 19:00. Never set one just because people talk about a plan.
+- To move, rename, add to or call off something in <plans>, use change_plan or cancel_plan. When the caller tells you they are coming or not coming, use answer_plan.
+- Never say you will remind or tell them later unless make_plan or change_plan answered saved: true."""
     CLAIM = r"기억(?:할게|해 ?둘게|해 ?뒀|했어|했거든|해 ?놨|하겠|할게요|했어요)|(?:적어|고쳐|바꿔) ?(?:뒀|놨|둘게|놓을게)|고쳤|잊(?:을게|었어|어 ?줄게)"
     CLAIM_CHECK = "Nothing has been saved, corrected or forgotten in this turn. Either use the memory tool now, or answer without saying that you did."
+    PROMISE = r"(?:알려|불러|깨워|챙겨|말해) ?(?:줄게|줄께|드릴게|드리겠)|알림 ?(?:을 ?)?(?:걸|맞|넣|잡|설정|해 ?둘|해 ?뒀)"
+    PROMISE_CHECK = "No reminder has been set in this turn. If you are promising to tell them something at a later time, use make_plan now, or ask for the day and hour. If you are not, give your answer again without that wording."
     LAST_STEP = "Answer now with what you have. No more tools."
     JOIN = "Nobody called you. Say one short line about what they are talking about right now."
     WEB = ("Search the web with Google and report the facts that answer the query, in Korean, in at most eight short lines. "
@@ -204,12 +210,14 @@ NO if people are settling practical details, two people are deep in their own co
               "• 이름을 부르거나 @{username} 을 붙이거나 이 봇의 글에 답장하면 대답합니다. 아무도 답하지 않은 질문에는 가끔 먼저 답합니다.\n"
               "• 검색을 하고, 링크·사진·음성·영상·PDF를 읽고, 부탁한 것을 기억합니다. 요약은 요약 봇에게 시킵니다.\n"
               "• 지난 글을 찾아 달라고 하면 그 글에 답장을 달아 데려가고, 부탁하면 투표를 올리고 닫습니다. 가끔 이모지로만 반응합니다.\n"
+              "• 약속이나 할 일을 맡기면 참석 버튼과 함께 올리고, 시간 전에 알립니다.\n"
               "• 기억이 틀렸으면 이름을 부르고 말해 주세요. 바로 고칩니다. 나에 대한 기억은 나만 고칠 수 있습니다.\n"
               "• 성격과 답변 길이는 관리자가 /settings 에서 바꿉니다.\n\n"
               "<b>이용 약관</b>\n"
               "• 이 방의 모든 대화를 읽고, 사람마다 오래 알아 둘 것을 기억으로 남깁니다. 새벽마다 그날 있었던 일도 세 줄까지 방 일기로 적습니다. 대화 원문은 30일 뒤 지워지지만 <b>기억과 일기는 지울 때까지 남습니다.</b>\n"
               "• 건강, 돈, 연애, 성, 종교, 정치, 연락처, 주소는 스스로 적지 않도록 했습니다. AI가 가려내므로 빠뜨릴 수 있습니다.\n"
-              "• /memory 를 치면 내 기억을 1:1 방에서 나만 보고 하나씩 지울 수 있습니다. /forget 은 내 기억과 내가 나온 일기를 모두 지우고 더 적지 않습니다. /remember 는 다시 적습니다. 일기 한 줄만 지우려면 이름을 부르고 지워 달라고 하면 됩니다.\n"
+              "• /memory 를 치면 내 기억을 나만 보고 하나씩 지울 수 있습니다. /forget 은 내 기억과 내가 나온 일기를 모두 지우고 더 적지 않습니다. /remember 는 다시 적습니다. 일기 한 줄만 지우려면 이름을 부르고 지워 달라고 하면 됩니다.\n"
+              "• 약속에 누른 참석 답은 약속이 지나고 30일 뒤 지웁니다.\n"
               "• 최근 글과 기억, 부탁받은 파일을 구글 Gemini로 보냅니다. 구글은 악용을 살피려고 55일 동안 보관합니다.\n"
               "• 봇이 한 검색은 이 방의 모두가 함께 물은 것으로 보고, 결과를 모두에게 보여 줍니다. 검색에 쓴 내용은 구글이 30일 동안 보관합니다.\n"
               "• 봇의 말은 AI가 만든 것이라 틀릴 수 있습니다.\n"
@@ -227,6 +235,18 @@ NO if people are settling practical details, two people are deep in their own co
                "• \"점심 투표 올려 줘\", \"투표 마감해\"라고 하면 투표를 올리고 닫습니다.\n"
                "• 말 대신 이모지로 반응하기도 합니다.\n\n"
                "계속 대화하면 바뀐 약관에 동의한 것으로 봅니다. 원하지 않으면 /optout 을 쳐 주세요. 두 봇 모두 내 글을 저장하지 않고, 저장한 글과 기억도 지웁니다.")
+
+class PlanConfig:
+    # 약속, 알림, 챙길 것 (plans.py)
+    REMIND_MINUTES = 60        # 언제 알릴지 말하지 않은 모임은 한 시간 전에. 혼자 하는 일의 알림은 제시간에
+    REMINDERS = 3              # 약속 하나에 걸 알림 수
+    LIMIT = 20                 # 한 방에 둘 약속 수
+    SHOWN = 10                 # 대답할 때 늘 보일 약속 수
+    SHOWN_AFTER_HOURS = 6      # 약속이 지난 뒤에도 이만큼은 보임 ("오늘 누가 온다고 했지?")
+    ITEMS = 12                 # 챙길 것 수
+    ITEM_LENGTH = 40
+    TITLE_LENGTH = 80
+    MAX_DAYS = 365
 
 class MemoryConfig:
     # 대화 봇의 장기 기억 (memory.py)

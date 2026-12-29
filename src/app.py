@@ -204,7 +204,7 @@ def log_model_verdict(where, response):
         print(f"Model Verdict [{where}] unreadable: {e}")
 
 def media_worker_handler(event, context):
-    """ 작업 함수 진입점 (요약 봇이 비동기로 호출): 답장 상세 읽기 / 대화 봇의 말 / 유튜브 영상 요약 / 사진·음성 설명 """
+    """ 작업 함수 진입점 (요약 봇이 비동기로 호출): 답장 상세 읽기 / 대화 봇의 말과 알림 / 유튜브 영상 요약 / 사진·음성 설명 """
     if event.get('task') == 'detail':
         return handle_detail(event)
     if event.get('task') == 'talk':  # 대화 봇이 말할 차례
@@ -213,6 +213,9 @@ def media_worker_handler(event, context):
     if event.get('task') == 'memory':  # 대화 봇이 대화를 읽고 기억을 적을 차례
         import talk
         return talk.handle_memory(event)
+    if event.get('task') == 'remind':  # 약속을 알릴 차례 (EventBridge Scheduler가 부름)
+        import plans
+        return plans.remind(event)
     if event.get('task') == 'notice':  # 대화 봇이 바뀐 약관을 방에 알릴 차례 (배포한 사람이 직접 부름)
         import talk
         return talk.handle_notice(event)
@@ -1047,7 +1050,9 @@ def set_opt_out(chat_id, user_id, on):
     set_member_flag(chat_id, user_id, 'excluded_ids', on)
     if on:
         import memory
+        import plans
         memory.erase_person(chat_id, user_id)
+        plans.leave(chat_id, user_id)
 
 def delete_user_messages(chat_id, user_id):
     """ 그 멤버가 남긴 저장 메시지와 남이 전달한 그 멤버의 글을 지움 (보낸 사람 번호가 기록된 것만: v1.8.0 이후 저장분) """
