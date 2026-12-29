@@ -17,6 +17,7 @@ import json
 import re
 import secrets
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from boto3.dynamodb.conditions import Attr, Key
@@ -29,6 +30,7 @@ from settings import AIConfig, KEEP_DAYS, MemoryConfig
 KST = timezone(timedelta(hours=9))
 ROOM = 'room'                 # 방 모두의 일
 POLLS_PARTITION = 'TALK_POLLS'
+LAUGHS = set(unicodedata.normalize('NFKC', "ㅋㅎㅠㅜ"))
 ROOMS_PARTITION = 'TALK_ROOMS'  # 대화 봇이 있는 방과, 어디까지 읽고 적었는지
 
 now = lambda: datetime.now(KST).isoformat()
@@ -121,14 +123,22 @@ def words_of(message):
         return ""
     return same(message['message'] + (" " + message.get('media_text', '') if message.get('media_type') == 'voice' else ""))
 
+def letters(text):
+    """ 견줄 때 쓰는 꼴: 띄어쓰기, 문장 부호, 이모지, 대소문자, ㅋㅋ·ㅠㅠ 의 차이를 없앰. 낱말이 다르면 여전히 다름 """
+    return "".join(c for c in unicodedata.normalize("NFKC", text).lower() if c.isalnum() and c not in LAUGHS)
+
 def find_source(change, messages, speaker=None):
-    """ 모델이 옮긴 말이 그대로 들어 있는 글. speaker를 주면 그 사람의 글 가운데 가장 나중 것 """
-    quote = same(change.get('quote'))
+    """ 모델이 옮긴 말이 들어 있는 글과, 없으면 그 까닭. speaker를 주면 그 사람의 글 가운데 가장 나중 것 """
+    quote = same(re.sub(r'^\s*\[[^\]]*에 답장\]', '', str(change.get('quote') or "")))  # 앞에 붙여 보인 표시까지 옮겼으면 뗌
+    loose, why = letters(quote), "no_such_message"
     for m in reversed(messages):
-        wanted = int(m.get('user_id') or 0) == speaker if speaker else str(m.get('message_id')) == str(change.get('source'))
-        if quote and wanted and quote in words_of(m):
-            return m
-    return None
+        if not (int(m.get('user_id') or 0) == speaker if speaker else str(m.get('message_id')) == str(change.get('source'))):
+            continue
+        words = words_of(m)
+        if quote and quote in words or len(loose) >= 2 and loose in letters(words):
+            return m, None
+        why = "not_their_own_words" if not words else "quote_not_found"
+    return None, why
 
 def apply(chat_id, change, messages, blocked=(), speaker=None):
     """
@@ -142,9 +152,9 @@ def apply(chat_id, change, messages, blocked=(), speaker=None):
     """
     no = lambda why, **more: {'saved': False, 'why': why, **more}
     action, text = change.get('action'), app.clip(same(change.get('text')), MemoryConfig.FACT_LENGTH)
-    source = find_source(change, messages, speaker)
+    source, why = find_source(change, messages, speaker)
     if not source:
-        return no("quote_not_found")
+        return no(why)
     if action not in ('add', 'change', 'end') and not (action == 'forget' and speaker):
         return no("unknown_action")
     if change.get('scope') == 'other_person':
