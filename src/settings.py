@@ -6,7 +6,7 @@ from talker import TALKERS
 # 쓸 곳이 없어서 잠깐 적음
 GITHUB_URL = "https://github.com/ParkSangwook-bit/telegram-summarizer-bot"
 LAST_UPDATE = "2026-12-29"
-BOT_VERSION = "v1.16.0"
+BOT_VERSION = "v1.17.0"
 KEEP_DAYS = 30  # 대화 원문을 두는 날수. 바꾸면 약관(TalkConfig.NOTICE)과 README도 함께 고칠 것
 # =============================================
 

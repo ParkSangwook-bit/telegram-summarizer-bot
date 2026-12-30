@@ -1,6 +1,6 @@
 """
 대화 봇: 이 방의 전속 에이전트. 부르면 대답하고, 부탁받은 일(검색, 링크·파일 읽기, 기억하기)을 한다. 부르지 않으면 조용하다.
-페르소나는 talker.py, 장기 기억은 memory.py, 약속과 알림은 plans.py.
+페르소나는 talker.py, 장기 기억은 memory.py, 약속과 알림은 plans.py, 방에 넣을 수 있는 사람은 inviters.py.
 
 요약 봇과는 이렇게 이어진다. (텔레그램에서 봇은 다른 봇의 글을 볼 수 없어, 둘 사이의 일은 모두 서버 안에서 함)
 - 대화 원문은 요약 봇이 저장하고(30일), 이 봇은 그것을 단기 기억으로 그대로 읽는다. 그래서 두 봇이 같은 방에 있어야 한다. 제외(/optout)도 함께 지킨다.
@@ -25,6 +25,7 @@ from google.genai import types
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 import app
+import inviters
 import memory
 import plans
 from settings import AIConfig, KEEP_DAYS, TalkConfig
@@ -95,7 +96,7 @@ def unmark(chat_id, name):
     app.table.delete_item(Key={'chat_id': app.STATE_PARTITION, 'timestamp': f"{chat_id}:{name}"})
 
 async def handle_member_change(bot, change):
-    """ 방에 들어왔을 때: 봇 주인이 넣었으면 안내와 약관을 올리고, 남이 넣었으면 나감 (요금은 주인이 내므로). 방에서 나갔을 때: 그 방의 기억을 모두 지움 """
+    """ 방에 들어왔을 때: 봇 주인이나 주인이 허락한 사람이 넣었으면 안내와 약관을 올리고, 남이 넣었으면 나감 (요금은 주인이 내므로). 방에서 나갔을 때: 그 방의 기억을 모두 지움 """
     inside, chat = ('member', 'administrator', 'restricted'), change.chat
     if chat.type not in ('group', 'supergroup'):
         return
@@ -104,10 +105,7 @@ async def handle_member_change(bot, change):
         return
     if change.old_chat_member.status in inside:
         return
-    owner = (app.table.get_item(Key={'chat_id': app.ALERT_PARTITION, 'timestamp': 'owner'}).get('Item') or {}).get('owner_chat_id')
-    if owner and change.from_user.id != int(owner):
-        await bot.send_message(chat_id=chat.id, text="이 봇은 봇 주인만 방에 넣을 수 있습니다. 방에서 나가겠습니다.")
-        await bot.leave_chat(chat_id=chat.id)
+    if await inviters.turn_away(bot, change):
         return
     memory.enter_room(chat.id, memory.now())
     me = await who_am_i(bot)
@@ -161,11 +159,14 @@ def my_memory_view(chat_id, user_id, length=3600):
     return "📒 이 방에서 나에 대해 기억하는 것\n\n" + cut_lines(lines, length) + "\n\n지울 번호를 눌러 주세요. 모두 지우고 더 적지 않게 하려면 단톡방에서 /forget 을 쳐 주세요.", InlineKeyboardMarkup([buttons[i:i + 5] for i in range(0, len(buttons), 5)][:18])
 
 async def handle_private(bot, message):
-    """ 1:1 방: /memory의 단추로 들어왔으면 내 기억을 보임 """
+    """ 1:1 방: /memory의 단추로 들어왔으면 내 기억을 보임. 주인의 /invite 는 inviters.py가 맡음 """
+    if await inviters.handle_owner(bot, message):
+        return
     word, _, code = (message.text or "").partition(" ")
     chat_id = app.verify_chat_token(code.strip()) if word == "/start" and code else None
     if chat_id is None:
-        await bot.send_message(chat_id=message.chat.id, text="단톡방에서 저를 부르면 대답합니다. 내 기억을 보려면 단톡방에서 /memory 를 치고 단추를 눌러 주세요.")
+        await bot.send_message(chat_id=message.chat.id, text="단톡방에서 저를 부르면 대답합니다. 내 기억을 보려면 단톡방에서 /memory 를 치고 단추를 눌러 주세요."
+                               + ("\n\n이 봇과 요약 봇을 방에 넣을 수 있는 사람은 /invite 에서 관리합니다." if message.from_user.id == inviters.owner_id() else ""))
         return
     text, buttons = my_memory_view(chat_id, message.from_user.id)
     await bot.send_message(chat_id=message.chat.id, text=text, reply_markup=buttons)
@@ -182,11 +183,14 @@ async def show_mine(bot, query):
         await bot.answer_callback_query(callback_query_id=query.id, url=f"https://t.me/{(await who_am_i(bot)).username}?start={app.make_chat_token(chat_id)}")
 
 async def handle_button(bot, query):
-    """ 약속 글의 버튼, 내 기억 보기, 내 기억 하나 지우기. 누른 사람의 번호로만 찾으므로 남의 기억은 지울 수 없음 """
+    """ 약속 글의 버튼, 넣을 수 있는 사람 빼기, 내 기억 보기, 내 기억 하나 지우기. 누른 사람의 번호로만 찾으므로 남의 기억은 지울 수 없음 """
     kind, _, rest = (query.data or "").partition("|")
     chat_id, _, fact_id = rest.partition("|")
     if kind == "plan" and re.fullmatch(r"[0-9a-f]{8}\|(?:yes|no|\d{1,2})", rest):
         await plans.press(bot, query, chat_id, fact_id)
+        return
+    if kind == "inv" and rest.isdecimal():
+        await inviters.press(bot, query, rest)
         return
     if kind == "mine" and query.message:
         await show_mine(bot, query)
@@ -294,6 +298,7 @@ async def handle_update(event):
                 return
             chat_id = message.chat.id
             if message.migrate_to_chat_id:
+                inviters.remember_move(message.migrate_to_chat_id)
                 memory.move_room(chat_id, message.migrate_to_chat_id)
                 return
             if message.left_chat_member:  # 방에서 나간 사람의 기억과 약속에 한 답은 지움

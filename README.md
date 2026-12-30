@@ -1,4 +1,4 @@
-# Telegram Chat Summarizer Bot (v1.16.0)
+# Telegram Chat Summarizer Bot (v1.17.0)
 
 ![Python](https://img.shields.io/badge/Python-3.13-blue?logo=python&logoColor=white)  ![AWS](https://img.shields.io/badge/AWS-Lambda%20%7C%20DynamoDB-orange?logo=amazon-aws&logoColor=white)  ![Gemini](https://img.shields.io/badge/AI-Google%20Gemini-8E75B2?logo=googlegemini&logoColor=white)  ![License](https://img.shields.io/badge/License-MIT-green)
 
@@ -163,7 +163,7 @@ curl -X POST "https://api.telegram.org/bot[TOKEN]/setWebhook" -d "url=[API_GATEW
 BotFather에서 `/newapp`으로 봇에 미니앱을 만들고, Web App URL은 API 주소의 `/bot`을 `/settings`로 바꾼 값, 짧은 이름은 `settings`(`ChatConfig.MINIAPP_SHORT_NAME`)로 정합니다. 단톡방에서 `/settings`를 치면 24시간 유효한 링크 버튼이 오고, 페이지는 텔레그램 서명(initData)과 방 토큰, 관리자 여부를 확인합니다.
 
 ### 6. 실패 알림 받기 (선택)
-Gemini 크레딧이 떨어지거나 요약이 실패하면 봇 주인의 1:1 방으로 알립니다. 같은 문제는 1시간에 한 번만 알립니다. 아래 명령이 만든 링크를 열어 '시작'을 누르면 그 방이 등록됩니다. 링크의 암호는 봇 토큰에서 계산하므로 남에게 보내지 않습니다.
+Gemini 크레딧이 떨어지거나 요약이 실패하면 봇 주인의 1:1 방으로 알립니다. 같은 문제는 1시간에 한 번만 알립니다. 아래 명령이 만든 링크를 열어 '시작'을 누르면 그 방이 등록됩니다. 주인을 등록하면 요약 봇도 주인과 주인이 허락한 사람만 방에 넣을 수 있고, 다른 사람이 넣으면 스스로 나갑니다. 이미 들어가 있는 방은 그대로입니다. 링크의 암호는 봇 토큰에서 계산하므로 남에게 보내지 않습니다.
 
 ```shell
 python -c "import hmac,hashlib;print('https://t.me/[BOT_NAME]?start='+hmac.new(b'[TOKEN]',b'owner-alert',hashlib.sha256).hexdigest()[:32])"
@@ -175,7 +175,8 @@ python -c "import hmac,hashlib;print('https://t.me/[BOT_NAME]?start='+hmac.new(b
 ```powershell
 ./scripts/connect_talk_bot.ps1
 ```
-3. 요약 봇이 있는 방에 대화 봇을 넣습니다. 6번에서 등록한 주인이 넣어야 하며, 다른 사람이 넣으면 봇이 스스로 나갑니다.
+3. 요약 봇이 있는 방에 대화 봇을 넣습니다. 6번에서 등록한 주인과 주인이 허락한 사람만 넣을 수 있고, 다른 사람이 넣으면 봇이 스스로 나갑니다.
+4. 다른 사람도 넣게 하려면 주인이 대화 봇과의 1:1 방에서 `/invite`를 치고 [사람 고르기]로 고릅니다. 같은 화면에서 뺄 수 있습니다. 이 명단은 요약 봇에도 적용됩니다.
 
 페르소나를 더하려면 `TALKER_GUIDE.md`를 따라 `src/talker.py`에 붙이고 `python src/talker.py`로 확인합니다. 끼어드는 기준은 `src/settings.py`의 `TalkConfig.JOIN_MODES`에 있습니다.
 
@@ -213,4 +214,5 @@ python src/personas.py
 - [x] v1.14.0: 대화 봇이 더 많은 것을 기억하고, 새벽마다 방 일기를 적음
 - [x] v1.15.0: 대화 봇이 이모지로 반응하고, 지난 글을 찾아 답장으로 데려가고, 투표를 올리고 닫음. 대화 원문을 30일 보관
 - [x] v1.16.0: 대화 봇이 약속 알림과 참석 버튼, 챙길 것 목록을 맡음. 나만 보이는 `/memory`, 답을 더하고 결과를 숨기는 투표
+- [x] v1.17.0: 봇 주인이 `/invite`로 두 봇을 방에 넣을 수 있는 사람을 관리
 - [ ] 정기 작업

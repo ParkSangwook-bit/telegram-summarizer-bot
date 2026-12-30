@@ -1473,7 +1473,17 @@ async def main_logic(event, context):
                 await handle_more_button(update, bot)
                 return {"statusCode": 200, "body": "OK"}
 
+            # 방에 들어온 소식: 주인이나 주인이 허락한 사람이 넣은 것이 아니면 나감
+            if update.my_chat_member:
+                import inviters
+                await inviters.turn_away(bot, update.my_chat_member)
+                return {"statusCode": 200, "body": "OK"}
+
             message = update.effective_message
+            if message and message.migrate_to_chat_id:
+                import inviters
+                inviters.remember_move(message.migrate_to_chat_id)
+                return {"statusCode": 200, "body": "Moved"}
             if not message:
                 return {"statusCode": 200, "body": "No message"}
             if update.edited_message and message.location:  # 실시간 위치가 움직인 것. 저장하면 '[위치]' 줄이 쌓여 대화를 밀어냄
