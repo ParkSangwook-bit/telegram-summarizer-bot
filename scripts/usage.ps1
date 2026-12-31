@@ -22,6 +22,6 @@ $rows = foreach ($r in $found.results) {
     $sum += $cost
     [pscustomobject]@{ "하는 일" = $name[$v.job] ?? $v.job; "모델" = $v.model; "횟수" = [int]$v.n; "읽은 토큰" = [long]$v.tin; "그중 캐시" = [long]$v.tcached; "쓴 토큰" = [long]$v.tout; "달러" = if ($p) { [math]::Round($cost, 3) } else { "단가 모름" } }
 }
-if (-not $rows) { Write-Host "최근 일 동안 기록이 없습니다."; exit 0 }
+if (-not $rows) { Write-Host "최근 ${Days}일 동안 기록이 없습니다."; exit 0 }
 $rows | Sort-Object "달러" -Descending | Format-Table -AutoSize
 Write-Host ("모두 {0:N2}달러 (최근 {1}일)" -f $sum, $Days)
