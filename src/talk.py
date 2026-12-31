@@ -448,6 +448,8 @@ TOOLS = [types.Tool(function_declarations=[
     tool("answer_plan", "Write down whether the caller is coming to a plan. Only for the caller, never for someone else.", ['id', 'going'], id="The id in <plans>", going="true if coming"),
 ])]
 
+SEARCH_ONLY = [types.Tool(function_declarations=[f for f in TOOLS[0].function_declarations if f.name == "web_search"])]  # 부르지 않았을 때 쓸 수 있는 것
+
 class Toolbox:
     """ 한 번 불렸을 때 쓰는 도구들과, 그동안 알게 된 것 """
     def __init__(self, event, cfg, history, deadline):
@@ -774,17 +776,34 @@ def should_join(chat_id, history, cfg, me):
     verdict = (ask_model("talk-judge", AIConfig.MODEL_NAME, fill(judge, me, cfg), [shown]).text or "").strip()
     choice = re.match(r"REACT\s+(\d+)\s+(\S+)", verdict, re.I)
     if choice and can_react and choice[2].replace("\ufe0f", "") in TalkConfig.REACTIONS and int(choice[1]) in {int(m['message_id']) for m in people[-TalkConfig.REACT_REACH:]}:
-        asyncio.run(put_reaction(chat_id, int(choice[1]), choice[2].replace("\ufe0f", ""), history))
+        try:
+            asyncio.run(put_reaction(chat_id, int(choice[1]), choice[2].replace("\ufe0f", ""), history))
+        except telegram.error.TelegramError as e:  # 그사이 지워진 글이거나 이모지를 막아 둔 방
+            print(f"Reaction: skipped ({type(e).__name__})")
     return verdict.upper().startswith("YES")
 
 def join_in(chat_id, cfg, me):
-    """ 끼어들어 할 한마디. 끼어들지 않기로 했으면 None """
+    """ 끼어들어 할 한마디와 붙일 출처. 필요하면 검색만 하고 답함. 끼어들지 않기로 했거나 도울 말이 없으면 (None, "") """
     history = read_history(chat_id, TalkConfig.HISTORY, cfg)
     if not should_join(chat_id, history, cfg, me):
-        return None
+        return None, ""
     shown = app.format_messages_to_xml(app.attach_media_text(in_character(history, cfg), cfg['media']))
     known = memory.about(chat_id, history, cfg['excluded_ids'] | cfg['no_memory_ids'])
-    return ask_model("talk", AIConfig.SUMMARY_MODEL_NAME, fill(TalkConfig.SYSTEM, me, cfg, joining=True), [f"{known}\n\n{shown}\n\n{clock()}\n{TalkConfig.JOIN}"]).text
+    box = Toolbox({'chat_id': chat_id, 'message_id': history[-1]['message_id'], 'text': ""}, cfg, history, time.monotonic() + TalkConfig.JOIN_SECONDS)
+    system, contents = fill(TalkConfig.SYSTEM, me, cfg, joining=True), [types.Content(role='user', parts=[types.Part(text=f"{known}\n\n{shown}\n\n{clock()}\n{TalkConfig.JOIN}")])]
+    for step in range(TalkConfig.JOIN_STEPS):
+        last = step == TalkConfig.JOIN_STEPS - 1 or box.left() <= 0
+        response = ask_model("talk-join", AIConfig.SUMMARY_MODEL_NAME, system, contents, SEARCH_ONLY, box.left(),
+                             **({'tool_config': types.ToolConfig(function_calling_config=types.FunctionCallingConfig(mode='NONE'))} if last else {}))
+        calls = [] if last else response.function_calls or []
+        if not calls:
+            break
+        contents += [response.candidates[0].content, types.Content(role='user', parts=[types.Part(function_response=types.FunctionResponse(
+            id=c.id, name=c.name, response=box.run(c.name, c.args or {}) if c.name == "web_search" else {'error': "no such tool"})) for c in calls])]
+    text = response.text or ""
+    if re.fullmatch(r"\W*PASS\W*", text, re.I) or contents[1:] and marked(chat_id, "called"):  # 도울 말이 없거나, 검색하는 사이에 불려서 따로 답하는 중
+        return None, ""
+    return text, box.sources()
 
 def answer(event, cfg, me):
     """ 부른 글에 답함. 필요하면 도구를 여러 번 씀. (말, 붙일 출처, 요약 봇에게 시킬 개수, 답장으로 달 글). 이모지만 달고 끝냈으면 말은 None """
@@ -864,7 +883,7 @@ def handle_talk(event):
             if cfg['talk_join'] == 'call':
                 return {'status': 'quiet'}
             me = asyncio.run(name_only())
-            text, extra, reply_to = join_in(chat_id, cfg, me), "", None
+            (text, extra), reply_to = join_in(chat_id, cfg, me), None
         if text is None:
             return {'status': 'reacted' if called else 'quiet'}
         text = app.strip_tags(text.strip())[:TalkConfig.MAX_CHARS]

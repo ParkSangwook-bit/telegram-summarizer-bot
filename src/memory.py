@@ -42,11 +42,13 @@ same = lambda s: re.sub(r"\s+", " ", s or "").strip()
 # 읽기
 # ===============================================================
 
-def rows(chat_id, prefix):
-    found, start = [], None
+def rows(chat_id, prefix=""):
+    """ 방의 기억 가운데 키가 prefix로 시작하는 것. 비우면 모두 (DynamoDB는 begins_with에 빈 값을 받지 않아 조건을 뺌) """
+    found, start, where = [], None, Key('chat_id').eq(part(chat_id))
+    if prefix:
+        where &= Key('timestamp').begins_with(prefix)
     while True:
-        page = app.table.query(KeyConditionExpression=Key('chat_id').eq(part(chat_id)) & Key('timestamp').begins_with(prefix),
-                               ConsistentRead=True, **({'ExclusiveStartKey': start} if start else {}))
+        page = app.table.query(KeyConditionExpression=where, ConsistentRead=True, **({'ExclusiveStartKey': start} if start else {}))
         found += page.get('Items', [])
         start = page.get('LastEvaluatedKey')
         if not start:
@@ -297,7 +299,7 @@ def erase_room(chat_id):
 
 def move_room(old_id, new_id):
     """ 그룹이 슈퍼그룹으로 바뀌면 방 번호가 달라짐 -> 기억을 새 번호로 옮김 """
-    for r in rows(old_id, ""):
+    for r in rows(old_id):
         app.table.put_item(Item={**r, 'chat_id': part(new_id)})
     for r in posted(PLANS_PARTITION, old_id):  # 글 번호도 달라지므로, 약속은 옮기되 앞서 올린 약속 글은 놓음
         change_row(PLANS_PARTITION, r['timestamp'], Attr('chat_id').exists(), room=str(new_id), card=0)
