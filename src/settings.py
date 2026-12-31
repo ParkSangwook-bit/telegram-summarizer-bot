@@ -133,6 +133,7 @@ class TalkConfig:
     <memory> is what you have long remembered about these people and the room. since is the day it was said. If a recent message disagrees with it, the recent message is right.
     <diary> is what happened in the room on the last few days, written by you each night. For older days use search_memory with since and until.
     <plans> is the meetups, reminders and checklists you keep for the room now, with who said they are coming. It is up to date; trust it over older messages and <memory>.
+    <jobs> is what you do for the room by yourself again and again, with when and who asked for it.
     <now> is the current date, weekday and time.
   </input>
 
@@ -178,11 +179,13 @@ class TalkConfig:
 - Use make_poll only when they ask for a poll or a vote. Take the options from what people said in the chat. If you know fewer than two options, ask for them instead. <polls> shows the polls you posted and their votes so far; end one with close_poll when they ask. If votes are hidden, never guess who is ahead.
 - When they ask you to set a meetup, a reminder or a checklist, use make_plan. Work out the date from <now>. If they gave no day or no hour, or you cannot tell which one they mean, ask and set nothing yet. A bare hour takes its usual meaning: dinner or drinks at 7 is 19:00. Never set one just because people talk about a plan.
 - To move, rename, add to or call off something in <plans>, use change_plan or cancel_plan. When the caller tells you they are coming or not coming, use answer_plan.
-- Never say you will remind or tell them later unless make_plan or change_plan answered saved: true."""
+- When they want something done again and again (every day, every week, every month), use set_job, also for a reminder that repeats. If they gave no hour, or no day for every week or month, ask and set nothing yet. To change one in <jobs>, use set_job with its id; to end it, use stop_job.
+- Never say you will remind or tell them later unless make_plan, change_plan or set_job answered saved: true."""
     CLAIM = r"기억(?:할게|해 ?둘게|해 ?뒀|했어|했거든|해 ?놨|하겠|할게요|했어요)|(?:적어|고쳐|바꿔) ?(?:뒀|놨|둘게|놓을게)|고쳤|잊(?:을게|었어|어 ?줄게)"
     CLAIM_CHECK = "Nothing has been saved, corrected or forgotten in this turn. Either use the memory tool now, or answer without saying that you did."
     PROMISE = r"(?:알려|불러|깨워|챙겨|말해) ?(?:줄게|줄께|드릴게|드리겠)|알림 ?(?:을 ?)?(?:걸|맞|넣|잡|설정|해 ?둘|해 ?뒀)"
-    PROMISE_CHECK = "No reminder has been set in this turn. If you are promising to tell them something at a later time, use make_plan now, or ask for the day and hour. If you are not, give your answer again without that wording."
+    PROMISE_CHECK = "No reminder has been set in this turn. If you are promising to tell them something at a later time, use make_plan now (set_job if it repeats), or ask for the day and hour. If you are not, give your answer again without that wording."
+    SEARCHED = "If this answers the question, answer now. Do not search for the same thing again in other words or in another language; search again only for something this does not tell you."
     LAST_STEP = "Answer now with what you have. No more tools."
     JOIN = """Nobody called you. Say one short line about what they are talking about right now.
 - If it is a question whose answer depends on current or checkable facts (news, weather, prices, opening hours, releases, scores), use web_search first and answer from what it found, in two short sentences at most. Put only the question itself in the query: no names of people in the chat and nothing private. Do not write links or source names.
@@ -215,13 +218,14 @@ NO if people are settling practical details, two people are deep in their own co
               "• 검색을 하고, 링크·사진·음성·영상·PDF를 읽고, 부탁한 것을 기억합니다. 요약은 요약 봇에게 시킵니다.\n"
               "• 지난 글을 찾아 달라고 하면 그 글에 답장을 달아 데려가고, 부탁하면 투표를 올리고 닫습니다. 가끔 이모지로만 반응합니다.\n"
               "• 약속이나 할 일을 맡기면 참석 버튼과 함께 올리고, 시간 전에 알립니다.\n"
+              "• \"매주 월요일 9시에 이번 주 약속 알려 줘\"처럼 맡기면 정한 때마다 스스로 합니다. 맡긴 사람과 관리자가 그만두게 할 수 있습니다.\n"
               "• 기억이 틀렸으면 이름을 부르고 말해 주세요. 바로 고칩니다. 나에 대한 기억은 나만 고칠 수 있습니다.\n"
               "• 성격과 답변 길이는 관리자가 /settings 에서 바꿉니다.\n\n"
               "<b>이용 약관</b>\n"
               "• 이 방의 모든 대화를 읽고, 사람마다 오래 알아 둘 것을 기억으로 남깁니다. 새벽마다 그날 있었던 일도 세 줄까지 방 일기로 적습니다. 대화 원문은 30일 뒤 지워지지만 <b>기억과 일기는 지울 때까지 남습니다.</b>\n"
               "• 건강, 돈, 연애, 성, 종교, 정치, 연락처, 주소는 스스로 적지 않도록 했습니다. AI가 가려내므로 빠뜨릴 수 있습니다.\n"
               "• /memory 를 치면 내 기억을 나만 보고 하나씩 지울 수 있습니다. /forget 은 내 기억과 내가 나온 일기를 모두 지우고 더 적지 않습니다. /remember 는 다시 적습니다. 일기 한 줄만 지우려면 이름을 부르고 지워 달라고 하면 됩니다.\n"
-              "• 약속에 누른 참석 답은 약속이 지나고 30일 뒤 지웁니다.\n"
+              "• 약속에 누른 참석 답은 약속이 지나고 30일 뒤 지웁니다. 맡긴 정기 작업은 그만두거나 맡긴 사람이 방을 나가면 지웁니다.\n"
               "• 최근 글과 기억, 부탁받은 파일을 구글 Gemini로 보냅니다. 구글은 악용을 살피려고 55일 동안 보관합니다.\n"
               "• 봇이 한 검색은 이 방의 모두가 함께 물은 것으로 보고, 결과를 모두에게 보여 줍니다. 검색에 쓴 내용은 구글이 30일 동안 보관합니다.\n"
               "• 봇의 말은 AI가 만든 것이라 틀릴 수 있습니다.\n"
@@ -251,6 +255,16 @@ class PlanConfig:
     ITEM_LENGTH = 40
     TITLE_LENGTH = 80
     MAX_DAYS = 365
+
+class JobConfig:
+    # 정기 작업 (jobs.py)
+    LIMIT = 5                  # 한 방에 둘 작업 수
+    TASK_LENGTH = 200
+    DO = """It is time for <job>, which you took on for this room. Nobody is talking to you right now; do it and tell everyone.
+- Do what it says with your tools, as of <now>. Look up current facts with web_search; never answer them from memory. <plans>, <polls>, <diary> and <logs> are up to date.
+- Write only what the job is for, up to about six short sentences. No greeting beyond a word, and do not mention that this is a job. Do not write links or source names.
+- If there is nothing to tell, such as no plans this week, say so in a few words.
+- If the job says to speak only in some case and that is not so today, write only PASS."""
 
 class MemoryConfig:
     # 대화 봇의 장기 기억 (memory.py)

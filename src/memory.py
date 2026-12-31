@@ -31,6 +31,7 @@ KST = timezone(timedelta(hours=9))
 ROOM = 'room'                 # 방 모두의 일
 POLLS_PARTITION = 'TALK_POLLS'
 PLANS_PARTITION = 'TALK_PLANS'  # 약속 (plans.py)
+JOBS_PARTITION = 'TALK_JOBS'  # 정기 작업 (jobs.py)
 LAUGHS = set(unicodedata.normalize('NFKC', "ㅋㅎㅠㅜ"))
 ROOMS_PARTITION = 'TALK_ROOMS'  # 대화 봇이 있는 방과, 어디까지 읽고 적었는지
 
@@ -290,10 +291,10 @@ def forget_diary_line(chat_id, line_id, who):
     return {'saved': True, 'forgot': row['text']}
 
 def erase_room(chat_id):
-    """ 봇이 방에서 나갔을 때: 방의 기억, 투표, 약속을 모두 지움 """
+    """ 봇이 방에서 나갔을 때: 방의 기억, 투표, 약속, 정기 작업을 모두 지움 """
     app.table.delete_item(Key={'chat_id': ROOMS_PARTITION, 'timestamp': str(chat_id)})
     delete_rows(chat_id, "")
-    for partition in (POLLS_PARTITION, PLANS_PARTITION):
+    for partition in (POLLS_PARTITION, PLANS_PARTITION, JOBS_PARTITION):
         for r in posted(partition, chat_id):
             app.table.delete_item(Key={'chat_id': partition, 'timestamp': r['timestamp']})
 
@@ -301,8 +302,9 @@ def move_room(old_id, new_id):
     """ 그룹이 슈퍼그룹으로 바뀌면 방 번호가 달라짐 -> 기억을 새 번호로 옮김 """
     for r in rows(old_id):
         app.table.put_item(Item={**r, 'chat_id': part(new_id)})
-    for r in posted(PLANS_PARTITION, old_id):  # 글 번호도 달라지므로, 약속은 옮기되 앞서 올린 약속 글은 놓음
-        change_row(PLANS_PARTITION, r['timestamp'], Attr('chat_id').exists(), room=str(new_id), card=0)
+    for partition in (PLANS_PARTITION, JOBS_PARTITION):  # 글 번호도 달라지므로, 약속과 정기 작업은 옮기되 앞서 올린 글은 놓음
+        for r in posted(partition, old_id):
+            change_row(partition, r['timestamp'], Attr('chat_id').exists(), room=str(new_id), card=0)
     enter_room(new_id, (room(old_id) or {}).get('diary_from'))
     erase_room(old_id)
 

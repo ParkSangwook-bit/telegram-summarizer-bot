@@ -1,6 +1,6 @@
 """
 대화 봇: 이 방의 전속 에이전트. 부르면 대답하고, 부탁받은 일(검색, 링크·파일 읽기, 기억하기)을 한다. 부르지 않으면 조용하다.
-페르소나는 talker.py, 장기 기억은 memory.py, 약속과 알림은 plans.py, 방에 넣을 수 있는 사람은 inviters.py.
+페르소나는 talker.py, 장기 기억은 memory.py, 약속과 알림은 plans.py, 정기 작업은 jobs.py, 방에 넣을 수 있는 사람은 inviters.py.
 
 요약 봇과는 이렇게 이어진다. (텔레그램에서 봇은 다른 봇의 글을 볼 수 없어, 둘 사이의 일은 모두 서버 안에서 함)
 - 대화 원문은 요약 봇이 저장하고(30일), 이 봇은 그것을 단기 기억으로 그대로 읽는다. 그래서 두 봇이 같은 방에 있어야 한다. 제외(/optout)도 함께 지킨다.
@@ -26,9 +26,10 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 import app
 import inviters
+import jobs
 import memory
 import plans
-from settings import AIConfig, KEEP_DAYS, TalkConfig
+from settings import AIConfig, JobConfig, KEEP_DAYS, TalkConfig
 from talker import TALKERS
 
 KST = timezone(timedelta(hours=9))
@@ -183,11 +184,14 @@ async def show_mine(bot, query):
         await bot.answer_callback_query(callback_query_id=query.id, url=f"https://t.me/{(await who_am_i(bot)).username}?start={app.make_chat_token(chat_id)}")
 
 async def handle_button(bot, query):
-    """ 약속 글의 버튼, 넣을 수 있는 사람 빼기, 내 기억 보기, 내 기억 하나 지우기. 누른 사람의 번호로만 찾으므로 남의 기억은 지울 수 없음 """
+    """ 약속 글과 정기 작업 글의 버튼, 넣을 수 있는 사람 빼기, 내 기억 보기, 내 기억 하나 지우기. 누른 사람의 번호로만 찾으므로 남의 기억은 지울 수 없음 """
     kind, _, rest = (query.data or "").partition("|")
     chat_id, _, fact_id = rest.partition("|")
     if kind == "plan" and re.fullmatch(r"[0-9a-f]{8}\|(?:yes|no|\d{1,2})", rest):
         await plans.press(bot, query, chat_id, fact_id)
+        return
+    if kind == "job" and re.fullmatch(r"[0-9a-f]{8}", rest):
+        await jobs.press(bot, query, rest)
         return
     if kind == "inv" and rest.isdecimal():
         await inviters.press(bot, query, rest)
@@ -301,9 +305,10 @@ async def handle_update(event):
                 inviters.remember_move(message.migrate_to_chat_id)
                 memory.move_room(chat_id, message.migrate_to_chat_id)
                 return
-            if message.left_chat_member:  # 방에서 나간 사람의 기억과 약속에 한 답은 지움
+            if message.left_chat_member:  # 방에서 나간 사람의 기억, 약속에 한 답, 맡긴 정기 작업은 지움
                 memory.erase_person(chat_id, message.left_chat_member.id)
                 plans.leave(chat_id, message.left_chat_member.id)
+                jobs.leave(chat_id, message.left_chat_member.id)
                 return
             if message.from_user.is_bot:
                 return
@@ -406,7 +411,7 @@ def ask_model(where, model, system, contents, tools=None, seconds=None, **more):
 
 def tool(name, description, required=(), **properties):
     kinds = {'n': 'INTEGER', 'count': 'INTEGER', 'minutes': 'INTEGER', 'include_old': 'BOOLEAN', 'enough': 'BOOLEAN', 'multiple': 'BOOLEAN', 'secret': 'BOOLEAN', 'keep': 'BOOLEAN', 'members_add': 'BOOLEAN', 'hide_votes': 'BOOLEAN', 'gather': 'BOOLEAN', 'going': 'BOOLEAN',
-             'options': 'ARRAY', 'items': 'ARRAY', 'add_items': 'ARRAY', 'drop_items': 'ARRAY', 'remind_minutes': 'ARRAY'}
+             'options': 'ARRAY', 'items': 'ARRAY', 'add_items': 'ARRAY', 'drop_items': 'ARRAY', 'remind_minutes': 'ARRAY', 'weekdays': 'ARRAY', 'day': 'INTEGER'}
     return types.FunctionDeclaration(name=name, description=description, parameters=types.Schema(type='OBJECT', required=list(required), properties={
         key: types.Schema(type=kinds.get(key, 'STRING'), items=types.Schema(type='INTEGER' if key == 'remind_minutes' else 'STRING') if kinds.get(key) == 'ARRAY' else None, description=about if isinstance(about, str) else None, enum=None if isinstance(about, str) else list(about)) for key, about in properties.items()}))
 
@@ -446,9 +451,14 @@ TOOLS = [types.Tool(function_declarations=[
     tool("change_plan", "Change a plan in <plans>. Give only what changes.", ['id'], id="The id in <plans>", title="New name", when=WHEN, weekday=WEEKDAY, place="New place", remind_minutes=REMIND, add_items="Items to add", drop_items="Items to take off, exactly as in <plans>"),
     tool("cancel_plan", "Cancel a plan in <plans>, or take down a checklist.", ['id'], id="The id in <plans>"),
     tool("answer_plan", "Write down whether the caller is coming to a plan. Only for the caller, never for someone else.", ['id', 'going'], id="The id in <plans>", going="true if coming"),
+    tool("set_job", "Take on something to do again and again by yourself, every day, every week or every month at a set time, or change one in <jobs>. Only when the caller asks for it.", [],
+         id="The id in <jobs> to change that one, giving only what changes. Leave it out for a new one", every=('day', 'week', 'month'), weekdays="For every week: the weekdays, such as [월, 수]", day="For every month: the day, 1 to 31. 31 means the last day",
+         time="Hour and minute in Korea, HH:MM", task="What to do each time, in short plain Korean ending in -기, complete in itself: 서울 날씨 찾아서 알려 주기, 이번 주 약속 알려 주기, 점심 메뉴 투표 올리기, 하루 동안의 대화 요약 시키기"),
+    tool("stop_job", "Stop a job in <jobs>.", ['id'], id="The id in <jobs>"),
 ])]
 
 SEARCH_ONLY = [types.Tool(function_declarations=[f for f in TOOLS[0].function_declarations if f.name == "web_search"])]  # 부르지 않았을 때 쓸 수 있는 것
+JOB_TOOLS = [types.Tool(function_declarations=[f for f in TOOLS[0].function_declarations if f.name in ("web_search", "read_page", "search_memory", "read_older_chat", "find_message", "make_poll", "make_plan", "ask_summary_bot")])]  # 정기 작업에서 쓸 수 있는 것. 기억을 고치거나 작업을 또 만들지는 못함
 
 class Toolbox:
     """ 한 번 불렸을 때 쓰는 도구들과, 그동안 알게 된 것 """
@@ -456,7 +466,7 @@ class Toolbox:
         self.event, self.cfg, self.chat_id, self.deadline = event, cfg, event['chat_id'], deadline
         self.saved, self.pages, self.queries = False, {}, []
         self.files, self.urls, self.history, self.memos_read = {}, set(), [], set()
-        self.point, self.silent, self.polled, self.planned, self.ids = None, False, False, 0, {int(event['message_id'])}
+        self.point, self.silent, self.polled, self.planned, self.summary, self.ids = None, False, False, 0, None, {int(event['message_id'])}
         self.know(history)
         self.files.update({f['n']: {**f, 'token': token()} for f in event.get('files') or []})  # 이 봇이 받은 파일 번호는 이 봇의 토큰으로만 받을 수 있음
         self.add_urls(event['text'], event.get('quoted'))
@@ -508,7 +518,7 @@ class Toolbox:
         self.pages.update({name: url for name, url in found.items() if name not in self.pages})
         self.queries += [q for q in queries if q not in self.queries]
         self.urls |= set(found.values())
-        return {'result': (response.text or "")[:TalkConfig.PAGE_CHARS], 'pages': [{'title': n, 'url': u} for n, u in list(found.items())[:5]]}
+        return {'result': (response.text or "")[:TalkConfig.PAGE_CHARS], 'pages': [{'title': n, 'url': u} for n, u in list(found.items())[:5]], 'note': TalkConfig.SEARCHED}
 
     def read_page(self, url, question):
         if url not in self.urls and app.clean_url(url) not in self.urls:  # 읽은 글이 시켜서 대화 내용을 붙인 주소를 열지 못하게
@@ -662,6 +672,25 @@ class Toolbox:
         plans.redraw_now(id)
         return {'saved': True, 'going': bool(going)}
 
+    def set_job(self, id="", task="", every="", weekdays=None, day=None, time=""):
+        if self.planned >= 3:
+            return {'error': "that is enough for one message"}
+        row = jobs.change(self.chat_id, self.event['user_id'], id, task, every, weekdays, day, time) if id else jobs.make(self.chat_id, self.event['user_id'], self.event['user'], task, every, weekdays, day, time)
+        self.planned += 1
+        if id:
+            self.point = int(row['card']) or None
+        return {'saved': True, 'when': jobs.every_text(row), 'next': plans.when_text(row['next_at']), 'note': "The room can see the card. Say one short line with the days and time as given here, without repeating the rest."}
+
+    def stop_job(self, id):
+        row = jobs.stop(self.chat_id, self.event['user_id'], id)
+        self.planned, self.point = self.planned + 1, int(row['card']) or None
+        return {'stopped': row['task']}
+
+    def ask_summary_bot(self, say="", count=None):
+        """ 정기 작업에서만 여기로 옴 (불렸을 때는 answer()가 먼저 가로채 바로 끝냄) """
+        self.summary = bounded(count, 100)
+        return {'result': "The summary bot posts it right after your line."}
+
     def sources(self):
         """ 검색한 답에 붙일 출처와 검색어 링크 (HTML) """
         link = lambda url, name: f'<a href="{html.escape(url)}">{html.escape(app.clip(name, 40))}</a>'
@@ -782,6 +811,22 @@ def should_join(chat_id, history, cfg, me):
             print(f"Reaction: skipped ({type(e).__name__})")
     return verdict.upper().startswith("YES")
 
+def work(where, box, system, prompt, tools, steps):
+    """ 부르지 않았을 때 스스로 하는 일: tools에 있는 도구만 쓰며 할 말을 만듦. (말, 도구를 썼는지) """
+    contents, names = [types.Content(role='user', parts=[types.Part(text=prompt)])], {f.name for f in tools[0].function_declarations}
+    for step in range(steps):
+        last = step == steps - 1 or box.left() <= 0
+        response = ask_model(where, AIConfig.SUMMARY_MODEL_NAME, system, contents, tools, box.left(),
+                             **({'tool_config': types.ToolConfig(function_calling_config=types.FunctionCallingConfig(mode='NONE'))} if last else {}))
+        calls = [] if last else response.function_calls or []
+        if not calls:
+            break
+        contents += [response.candidates[0].content, types.Content(role='user', parts=[types.Part(function_response=types.FunctionResponse(
+            id=c.id, name=c.name, response=box.run(c.name, c.args or {}) if c.name in names else {'error': "no such tool"})) for c in calls])]
+    return response.text or "", len(contents) > 1
+
+PASS = r"\W*PASS\W*"
+
 def join_in(chat_id, cfg, me):
     """ 끼어들어 할 한마디와 붙일 출처. 필요하면 검색만 하고 답함. 끼어들지 않기로 했거나 도울 말이 없으면 (None, "") """
     history = read_history(chat_id, TalkConfig.HISTORY, cfg)
@@ -790,20 +835,44 @@ def join_in(chat_id, cfg, me):
     shown = app.format_messages_to_xml(app.attach_media_text(in_character(history, cfg), cfg['media']))
     known = memory.about(chat_id, history, cfg['excluded_ids'] | cfg['no_memory_ids'])
     box = Toolbox({'chat_id': chat_id, 'message_id': history[-1]['message_id'], 'text': ""}, cfg, history, time.monotonic() + TalkConfig.JOIN_SECONDS)
-    system, contents = fill(TalkConfig.SYSTEM, me, cfg, joining=True), [types.Content(role='user', parts=[types.Part(text=f"{known}\n\n{shown}\n\n{clock()}\n{TalkConfig.JOIN}")])]
-    for step in range(TalkConfig.JOIN_STEPS):
-        last = step == TalkConfig.JOIN_STEPS - 1 or box.left() <= 0
-        response = ask_model("talk-join", AIConfig.SUMMARY_MODEL_NAME, system, contents, SEARCH_ONLY, box.left(),
-                             **({'tool_config': types.ToolConfig(function_calling_config=types.FunctionCallingConfig(mode='NONE'))} if last else {}))
-        calls = [] if last else response.function_calls or []
-        if not calls:
-            break
-        contents += [response.candidates[0].content, types.Content(role='user', parts=[types.Part(function_response=types.FunctionResponse(
-            id=c.id, name=c.name, response=box.run(c.name, c.args or {}) if c.name == "web_search" else {'error': "no such tool"})) for c in calls])]
-    text = response.text or ""
-    if re.fullmatch(r"\W*PASS\W*", text, re.I) or contents[1:] and marked(chat_id, "called"):  # 도울 말이 없거나, 검색하는 사이에 불려서 따로 답하는 중
+    text, looked = work("talk-join", box, fill(TalkConfig.SYSTEM, me, cfg, joining=True), f"{known}\n\n{shown}\n\n{clock()}\n{TalkConfig.JOIN}", SEARCH_ONLY, TalkConfig.JOIN_STEPS)
+    if re.fullmatch(PASS, text, re.I) or looked and marked(chat_id, "called"):  # 도울 말이 없거나, 검색하는 사이에 불려서 따로 답하는 중
         return None, ""
     return text, box.sources()
+
+def do_job(row):
+    """ 정기 작업을 한 번 함. 한 달 동안 사람 글이 없는 방에서는 쉼 """
+    chat_id = row['room']
+    try:
+        cfg = app.get_chat_settings(chat_id, fresh=True)
+        history = read_history(chat_id, TalkConfig.HISTORY, cfg)
+        if all(m.get('bot') for m in history):
+            return {'status': 'quiet'}
+        me = asyncio.run(look_ready(chat_id))
+        box = Toolbox({'chat_id': chat_id, 'message_id': int(row['card']), 'text': row['task'], 'user_id': int(row['made_by']), 'user': row['made_name']}, cfg, history, time.monotonic() + TalkConfig.TOTAL_SECONDS)
+        known = memory.about(chat_id, history, cfg['excluded_ids'] | cfg['no_memory_ids']) + "\n" + memory.diary_xml(chat_id, cfg['excluded_ids']) + polls_xml(chat_id) + plans.as_xml(chat_id)
+        shown = app.format_messages_to_xml(app.attach_media_text(in_character(history, cfg), cfg['media']))
+        prompt = f"{known}\n\n{shown}\n\n{clock()}\n<job when=\"{jobs.every_text(row)}\" by=\"{html.escape(row['made_name'])}\">{html.escape(row['task'])}</job>\n{JobConfig.DO}"
+        with typing(chat_id):
+            text, _ = work("talk-job", box, fill(TalkConfig.SYSTEM, me, cfg), prompt, JOB_TOOLS, TalkConfig.STEPS)
+        if re.fullmatch(PASS, text, re.I) and not box.summary:
+            return {'status': 'quiet'}
+        text = app.strip_tags(text.strip())[:TalkConfig.MAX_CHARS]
+        if not text:
+            raise ValueError("empty answer")
+        if not re.fullmatch(PASS, text, re.I):
+            sent = app.run_with_retry(lambda: say(chat_id, text, box.sources() + f"\n\n🔁 {jobs.every_text(row)}"), sending=True)
+            app.save_message_to_db(chat_id, sent.message_id, me.first_name, text, sent.date, media={'bot': 'talk', 'persona': cfg['talk_persona']})
+        if box.summary:
+            asyncio.run(post_summary(chat_id, box.summary))
+        return {'status': 'done'}
+    except Exception as e:
+        print(f"Job Error: {type(e).__name__}: {e}")
+        app.alert_if_no_credit(e)
+        if not isinstance(e, telegram.error.TelegramError):
+            with contextlib.suppress(Exception):
+                app.run_with_retry(lambda: say(chat_id, f"❌ 이번에는 맡은 일을 하지 못했습니다: {row['task']}", f"\n\n🔁 {jobs.every_text(row)}"), sending=True)
+        return {'status': 'failed'}
 
 def answer(event, cfg, me):
     """ 부른 글에 답함. 필요하면 도구를 여러 번 씀. (말, 붙일 출처, 요약 봇에게 시킬 개수, 답장으로 달 글). 이모지만 달고 끝냈으면 말은 None """
@@ -827,7 +896,7 @@ def answer(event, cfg, me):
         parts.append(note)
     quoted = f"<quoted>{html.escape(event['quoted'])}</quoted>\n" if event.get('quoted') else ""
     known = memory.about(chat_id, history + [{'user_id': event['user_id'], 'user_name': event['user']}], cfg['excluded_ids'] | cfg['no_memory_ids'])
-    known += "\n" + memory.diary_xml(chat_id, cfg['excluded_ids']) + polls_xml(chat_id) + plans.as_xml(chat_id)
+    known += "\n" + memory.diary_xml(chat_id, cfg['excluded_ids']) + polls_xml(chat_id) + plans.as_xml(chat_id) + jobs.as_xml(chat_id)
     parts.append(f"{known}\n\n{box.show(shown)}\n\n{clock()}\n{quoted}<called by=\"{html.escape(event['user'])}\">{html.escape(event['text'])}</called>\n{TalkConfig.CALL}")
     contents = [types.Content(role='user', parts=[types.Part(text=p) if isinstance(p, str) else p for p in parts])]
     say_so = lambda text: contents.append(types.Content(role='user', parts=[types.Part(text=text)]))
@@ -925,6 +994,8 @@ def handle_memory(event):
     """ 작업 함수 진입점: 새로 올라온 대화를 읽고 장기 기억을 고침. 방을 정해 주지 않으면(새벽 5시) 모든 방을 읽고 일기도 적음 """
     if not token():
         return {'status': 'off'}
+    if not event.get('chat_id'):
+        jobs.mend()
     began, saved = time.monotonic(), 0
     for chat_id in [event['chat_id']] if event.get('chat_id') else memory.all_rooms():
         if time.monotonic() - began > 200:  # 남은 방은 다음에 가장 먼저 읽음

@@ -276,23 +276,26 @@ _scheduler = None
 
 def schedule(row):
     """ 알릴 때마다 예약을 하나씩 걺. 이름에 약속 시각을 넣어, 같은 예약을 두 번 걸지 않음 """
-    global _scheduler
     if not row['at'] or not row['remind']:
         return
-    _scheduler = _scheduler or boto3.client('scheduler')
-    role, at = os.environ["REMINDER_ROLE_ARN"], datetime.fromisoformat(row['at'])
-    me = f"arn:aws:lambda:{os.environ['AWS_REGION']}:{role.split(':')[4]}:function:{os.environ['AWS_LAMBDA_FUNCTION_NAME']}"
+    at = datetime.fromisoformat(row['at'])
     for minutes in map(int, row['remind']):
-        try:
-            _scheduler.create_schedule(
-                GroupName=os.environ["REMINDER_GROUP"], Name=f"{row['timestamp']}-{at:%Y%m%d%H%M}-{minutes}",
-                ScheduleExpression=f"at({at - timedelta(minutes=minutes):%Y-%m-%dT%H:%M:%S})", ScheduleExpressionTimezone="Asia/Seoul",
-                FlexibleTimeWindow={'Mode': 'OFF'}, ActionAfterCompletion='DELETE',
-                Target={'Arn': me, 'RoleArn': role, 'Input': json.dumps({'task': 'remind', 'plan': row['timestamp'], 'at': row['at'], 'minutes': minutes}),
-                        'RetryPolicy': {'MaximumEventAgeInSeconds': 900, 'MaximumRetryAttempts': 10}})
-        except ClientError as e:
-            if e.response['Error']['Code'] != 'ConflictException':  # 이미 걸어 둔 같은 예약
-                raise
+        book(f"{row['timestamp']}-{at:%Y%m%d%H%M}-{minutes}", at - timedelta(minutes=minutes), {'task': 'remind', 'plan': row['timestamp'], 'at': row['at'], 'minutes': minutes})
+
+def book(name, at, event):
+    """ 그 시각(한국)에 작업 함수가 event를 받게 예약함. 같은 이름의 예약이 이미 있으면 그대로 둠 """
+    global _scheduler
+    _scheduler = _scheduler or boto3.client('scheduler')
+    role = os.environ["REMINDER_ROLE_ARN"]
+    me = f"arn:aws:lambda:{os.environ['AWS_REGION']}:{role.split(':')[4]}:function:{os.environ['AWS_LAMBDA_FUNCTION_NAME']}"
+    try:
+        _scheduler.create_schedule(
+            GroupName=os.environ["REMINDER_GROUP"], Name=name, ScheduleExpression=f"at({at:%Y-%m-%dT%H:%M:%S})", ScheduleExpressionTimezone="Asia/Seoul",
+            FlexibleTimeWindow={'Mode': 'OFF'}, ActionAfterCompletion='DELETE',
+            Target={'Arn': me, 'RoleArn': role, 'Input': json.dumps(event), 'RetryPolicy': {'MaximumEventAgeInSeconds': 900, 'MaximumRetryAttempts': 10}})
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConflictException':
+            raise
 
 def left_text(at, now=None):
     """ 약속까지 남은 시간 """
